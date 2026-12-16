@@ -1,0 +1,57 @@
+{
+  "manifest_version": 3,
+  "name": "오션사이드 수영장 수강신청 도우미",
+  "version": "0.1.0",
+  "description": "거제 오션사이드수영장 강습 잔여석을 일정 간격으로 확인해 기록하고, 신청인별 우선순위대로 신청을 진행합니다. 인증번호는 텔레그램으로 받아 넣습니다.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://reserv.tfunkorea.co.kr/*",
+    "https://api.telegram.org/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "오션사이드 예약 사이트와 대시보드(서랍) 열기"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE*"
+      ],
+      "js": [
+        "src/content/page-bridge.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE*"
+      ],
+      "js": [
+        "src/shared/site.js",
+        "src/content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/ui/dashboard.html",
+        "src/ui/dashboard.js",
+        "src/styles/app.css",
+        "src/shared/site.js",
+        "src/shared/db.js"
+      ],
+      "matches": [
+        "https://reserv.tfunkorea.co.kr/*"
+      ]
+    }
+  ]
+}
