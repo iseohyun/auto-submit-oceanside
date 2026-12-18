@@ -1,0 +1,12 @@
+{
+  "name": "auto-submit-oceanside-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch": "node fetch-site.mjs",
+    "test": "node suite.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}

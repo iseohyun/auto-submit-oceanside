@@ -10,12 +10,12 @@
   <header class="top">
     <h1>오션사이드 수강신청 도우미</h1>
     <span id="version" class="muted"></span>
-    <a id="openTab" class="drawer-only" href="dashboard.html" target="_blank" rel="noopener">새 탭에서 크게 보기</a>
+    <a class="drawer-only" href="dashboard.html" target="_blank" rel="noopener">새 탭에서 크게 보기</a>
   </header>
 
   <main>
-    <!-- 제목줄을 누르면 접고 펼친다(fold-body 만 접힘). 제목줄 옆 짧은 글(감시 횟수 · 텔레그램 설정)은 늘 보인다 -->
-    <section id="monitorSec" class="monitor fold" data-fold="monitor">
+    <!-- 제목을 누르면 접고 펼친다(fold-body 만 접힘). 제목 옆 짧은 글(감시 횟수 · 텔레그램 설정)과 알릴 일은 늘 보인다 -->
+    <section class="monitor fold" data-fold="monitor">
       <div class="head">
         <h2>감시</h2>
         <span id="monitorBadge" class="head-note"></span>
@@ -25,11 +25,12 @@
           <button id="toggleMonitor" data-icon="play" title="감시 시작"></button>
         </span>
       </div>
-      <p id="progressText" class="progress-text"></p>
+      <p id="progressText" class="progress-text" hidden></p>
       <div class="fold-body">
         <p id="monitorStatus" class="status-line"></p>
-        <div class="row tools-row">
-          <label>간격 <input id="interval" type="number" min="3" max="60" step="1" value="5"> 초 (±1초)</label>
+        <div class="row">
+          <label>간격 <input id="interval" type="number" min="3" max="60" step="1"> 초 (±1초)</label>
+          <label title="신청에 들어간 뒤 인증 창이 닫히거나 열리지 않으면 자리를 붙잡은 채 텔레그램 답장을 이만큼 기다립니다. 지나면 자리를 놓고 감시로 돌아갑니다.">답장 대기 <input id="holdMin" type="number" min="5" max="180" step="5"> 분</label>
         </div>
       </div>
     </section>
@@ -37,10 +38,11 @@
       <div class="head">
         <h2>강습 목록</h2>
         <span class="actions">
-          <select id="groupSelect" title="모집 분류"></select>
+          <select id="groupSelect" title="볼 모집 분류(바꿔도 다른 모집의 체크는 그대로 감시합니다)"></select>
           <button id="loadCatalog" data-icon="refresh" title="강습 목록 새로 불러오기"></button>
         </span>
       </div>
+      <p id="catalogError" class="problem" hidden></p>
       <div class="fold-body">
         <p id="catalogStatus" class="status-line"></p>
         <div class="table-wrap"><table id="watchTable" class="watch"></table></div>
@@ -60,6 +62,8 @@
       <div class="head">
         <h2>잔여석 현황</h2>
         <span class="actions">
+          <button id="importCsv" data-icon="upload" title="잔여석 기록 불러오기 (CSV) — 지금 기록에 더합니다"></button>
+          <input id="importFile" type="file" accept=".csv,text/csv" hidden>
           <button id="exportCsv" data-icon="download" title="엑셀로 내보내기 (CSV)"></button>
           <button id="clearLog" class="danger" data-icon="trash" title="기록 지우기"></button>
         </span>
@@ -81,6 +85,7 @@
           <button id="tgTest" data-icon="send" title="시험 메시지 보내기"></button>
         </span>
       </div>
+      <p id="tgProblem" class="problem" hidden></p>
       <div id="tgGuide" class="guide" hidden>
         <h3>텔레그램 알림 등록 방법</h3>
         <p>빈 자리를 찾거나 신청 단계에 들어가면 내 텔레그램으로 바로 알림이 옵니다. 처음 한 번만 하면 됩니다.</p>
@@ -92,17 +97,20 @@
           <li><b>봇에게 말 걸기</b>: BotFather 답장에 있는 <code>t.me/…</code> 링크를 눌러 내 봇 대화를 열고 「시작(START)」을 누르거나 아무 말이나 보냅니다.
             봇은 먼저 말을 건 사람에게만 메시지를 보낼 수 있습니다.</li>
           <li><b>대화 찾기</b>: 제목줄의 돋보기 단추를 누르면 「대화 ID」 칸이 저절로 채워집니다.
-            찾지 못했다고 나오면 봇에게 한 번 더 말을 보낸 뒤 다시 누릅니다.</li>
+            봇에게 말을 건 사람이 여럿이면 고르는 단추가 나옵니다. 찾지 못했다고 나오면 봇에게 한 번 더 말을 보낸 뒤 다시 누릅니다.</li>
           <li><b>저장</b>: 디스크 단추를 누릅니다. 제목줄에 「(설정됨)」이 나오면 됩니다.</li>
-          <li><b>시험</b>: 종이비행기 단추를 누르면 시험 메시지가 옵니다. 오지 않으면 토큰과 대화 ID를 다시 확인합니다.</li>
+          <li><b>시험</b>: 종이비행기 단추를 누르면 시험 메시지가 옵니다. 오지 않으면 제목 아래에 나오는 까닭을 봅니다.</li>
         </ol>
-        <p class="muted">토큰과 대화 ID는 이 컴퓨터의 확장 저장소에만 남고, 알림은 텔레그램으로만 보냅니다. 휴대폰 텔레그램에서 이 봇의 알림을 켜 두세요.</p>
+        <p><b>답장으로 예약하기</b>: 자리가 나서 입장하면 봇이 인증번호를 묻습니다. 카카오톡(또는 문자)으로 온 6자리를 그대로 답장하면 예약까지 이어집니다.
+          새 번호가 필요하면 <code>다시</code>, 그만두려면 <code>취소</code>라고 답장합니다.</p>
+        <p class="muted">토큰과 대화 ID는 이 컴퓨터의 확장 저장소에만 남고, 알림은 텔레그램으로만 보냅니다. 알림에는 신청인 이름과 강습 이름이 들어갑니다. 휴대폰 텔레그램에서 이 봇의 알림을 켜 두세요.</p>
       </div>
       <div class="fold-body">
         <div class="row">
           <input id="tgToken" type="password" placeholder="봇 토큰" autocomplete="off">
           <input id="tgChat" placeholder="대화 ID">
         </div>
+        <p id="tgChats" class="chats"></p>
       </div>
     </section>
   </main>
@@ -132,7 +140,14 @@
   </dialog>
 
   <script src="../shared/site.js"></script>
+  <script src="../shared/store.js"></script>
   <script src="../shared/db.js"></script>
+  <script src="common.js"></script>
+  <script src="catalog.js"></script>
+  <script src="wishes.js"></script>
+  <script src="seats.js"></script>
+  <script src="csv.js"></script>
+  <script src="telegram.js"></script>
   <script src="dashboard.js"></script>
 </body>
 </html>

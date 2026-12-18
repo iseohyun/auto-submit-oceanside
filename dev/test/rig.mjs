@@ -1,0 +1,313 @@
+/*
+ * 시험 환경: 받아 둔 사이트 화면(site/)을 그대로 주는 모의 서버 + 모의 텔레그램 + 격리된 시험용 크로미움(확장 사본).
+ * 예약 사이트와 텔레그램 주소는 모두 이 서버로 돌리고 나머지 주소는 막는다(jQuery CDN만 예외). 실제 사이트 · 텔레그램에는 아무것도 가지 않는다.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+
+const HERE = import.meta.dirname;
+const PROJECT = process.env.PROJECT || path.resolve(HERE, '..', '..');
+const SITE_DIR = path.join(HERE, 'site');
+export const SITE = 'https://reserv.tfunkorea.co.kr';
+export const SITE_URL = `${SITE}/sale/siteDetail/OCEANSIDE?indivimall=oceanside`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (!fs.existsSync(path.join(SITE_DIR, 'meta.json'))) throw new Error('사이트 화면이 없습니다. 먼저 「node fetch-site.mjs」를 한 번 돌려 주세요.');
+const meta = JSON.parse(fs.readFileSync(path.join(SITE_DIR, 'meta.json'), 'utf8'));
+const pages = new Map();
+const page = (name) => { if (!pages.has(name)) pages.set(name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')); return pages.get(name); };
+
+// ── 시험용 크로미움 · 인증서 ───────────────────────────────
+/** 확장을 명령줄로 읽을 수 있는 크로미움(보통 크롬은 안 됨). 없으면 npx playwright-core install chromium */
+function findChromium() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const root = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  const dirs = fs.existsSync(root) ? fs.readdirSync(root).filter((d) => /^chromium-\d+$/.test(d)).sort((a, b) => b.slice(9) - a.slice(9)) : [];
+  const exe = dirs.flatMap((d) => ['chrome-win64', 'chrome-win'].map((x) => path.join(root, d, x, 'chrome.exe'))).find((f) => fs.existsSync(f));
+  if (!exe) throw new Error('시험용 크로미움이 없습니다. 「npx playwright-core install chromium」으로 받거나 CHROME_PATH 를 정해 주세요.');
+  return exe;
+}
+export const CHROME = findChromium();
+
+/** 모의 서버의 자체 서명 인증서. 처음 한 번 openssl(Git for Windows 에 들어 있음)로 만든다.
+ *  이름을 .pem 으로 하지 않는다: 크롬은 확장 폴더 안에 .pem 열쇠가 있으면 확장 목록에 경고를 띄운다 */
+function certificate() {
+  const [key, cert] = ['server.key', 'server.crt'].map((f) => path.join(HERE, f));
+  if (!fs.existsSync(key) || !fs.existsSync(cert)) {
+    const git = (() => { try { return path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..', 'usr', 'bin', 'openssl.exe'); } catch { return ''; } })();
+    const args = ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650', '-subj', '/CN=oceanside-test', '-keyout', key, '-out', cert];
+    const exe = ['openssl', git].find((x) => { try { execFileSync(x, args, { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } }); return true; } catch { return false; } });
+    if (!exe) throw new Error('openssl 을 찾지 못해 시험용 인증서를 만들지 못했습니다(Git for Windows 를 깔면 됩니다).');
+  }
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+}
+const CERT = certificate();
+
+// ── 강습 표 ────────────────────────────────────────────────
+const plain = (s) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const ROW_RE = /<tr[^>]*>[\s\S]*?<\/tr>/g;
+const cellsOf = (tr) => [...tr.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => plain(m[1]));
+/** 상품분류 안의 강습들 [{ name, kind }] */
+export const classesOf = (code) => (page(`classes-${code}.html`).match(ROW_RE) || []).map(cellsOf)
+  .filter((c) => c.length >= 9 && c[0] !== '대분류').map((c) => ({ name: c[3], kind: c[2] }));
+
+/** 강습 표를 사이트 모양 그대로 만든다. free: { 강습명: 잔여 } — 나머지 줄은 자리가 없는 줄로 */
+function tableHtml(group, product, free) {
+  let n = 0;
+  return page(`classes-${product.code}.html`).replaceAll(meta.group.name, group.name).replace(ROW_RE, (tr) => {
+    const c = cellsOf(tr);
+    if (c.length < 9 || c[0] === '대분류') return tr;
+    const left = free[c[3]] || 0;
+    const sub = `C${product.code.slice(1)}${++n}`;
+    const save = `trClick(this); fn_selectedTr.saveItem('OCEANSIDE', '${group.code}', '${group.name}', '${product.code}', '${product.name}', '${sub}', '${c[2]}-${c[3]}-${c[4]}', '${c[5].replace(/\D/g, '')}')`;
+    let k = 0;
+    return tr.replace(/^<tr[^>]*>/, left ? `<tr onclick="${save}" style="cursor:pointer;">` : '<tr style="background-color:darkgray;">')
+      .replace(/(<th[^>]*>)[\s\S]*?(<\/th>)/g, (m, a, b) => (++k === 8 ? `${a}${left}${b}` : m))
+      .replace(/\s+disabled(="[^"]*")?(?=\s*>)/, '').replace(/(<input type="radio"[^>]*?)>/, left ? '$1>' : '$1 disabled>');
+  });
+}
+
+// ── 확장 사본 ──────────────────────────────────────────────
+export const wish = (productCode, className, { id = 'w1', who = 'a1', group = meta.group, ...rest } = {}) => ({
+  id, applicantId: who, productCode, productName: meta.products.find((p) => p.code === productCode).name, className, status: 'pending',
+  ...(group ? { groupCode: group.code, groupName: group.name } : {}), ...rest,
+});
+export const GROUPS = meta.groups;
+const products = meta.products.map((p) => ({ ...p, classes: classesOf(p.code) }));
+export const CATALOG = { groups: meta.groups, group: meta.group, products, at: Date.now(), byGroup: {} };
+
+/** 시험마다 확장 사본을 만든다. patches: [[파일, 찾을 글, 바꿀 글]](찾을 글이 정확히 한 번), seed: 처음 저장된 값, worker: 서비스 워커에 더할 코드 */
+function makeExt({ name, patches = [], seed = {}, worker = '', hideAfter, siteTabAfter }) {
+  const dir = path.join(HERE, 'ext', name);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  ['manifest.json', 'background.js', 'src'].forEach((f) => fs.cpSync(path.join(PROJECT, f), path.join(dir, f), { recursive: true }));
+  patches.forEach(([file, from, to]) => {
+    const p = path.join(dir, file);
+    const s = fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+    if (s.split(from).length !== 2) throw new Error(`${name}: 고칠 자리가 한 곳이 아닙니다 — ${file} 의 「${from.slice(0, 60)}」`);
+    fs.writeFileSync(p, s.replace(from, () => to));
+  });
+  const data = {
+    applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000' }],
+    wishes: [wish('B104', '0930 연수')],
+    catalog: CATALOG,
+    ...seed,
+    settings: { monitoring: true, intervalSec: 5, telegram: { token: 'TEST', chatId: '1' }, ...seed.settings },
+  };
+  const later = (sec, url) => (sec ? `setTimeout(() => chrome.tabs.create({ url: '${url}', active: true }), ${sec * 1000});` : '');
+  const code = `chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason !== 'install') return; chrome.storage.local.set(${JSON.stringify(data)});
+${later(hideAfter, `${SITE}/__blank`)}${later(siteTabAfter, SITE_URL)} });\n${worker}\n`;
+  const bg = path.join(dir, 'background.js');
+  fs.writeFileSync(bg, code + fs.readFileSync(bg, 'utf8'));
+  return dir;
+}
+
+// ── 기록 ───────────────────────────────────────────────────
+/** 시험에서 일어난 일들 [{ at: 초, kind, text }] 을 물어보는 도구 */
+export class Log {
+  events = [];
+  all(kind, re = /./) { return this.events.filter((e) => e.kind === kind && re.test(e.text)); }
+  count(kind, re) { return this.all(kind, re).length; }
+  /** 그런 일이 (after 초 뒤에) 처음 일어난 때(초). 없으면 NaN */
+  at(kind, re = /./, after = 0) { const e = this.events.find((x) => x.kind === kind && x.at >= after && re.test(x.text)); return e ? e.at : NaN; }
+  /** 이어진 두 일 사이의 간격들(초) */
+  gaps(kind, re, from = 0, to = Infinity) { const t = this.all(kind, re).map((e) => e.at).filter((x) => x >= from && x <= to); return t.slice(1).map((x, i) => x - t[i]); }
+}
+
+// ── 모의 서버 ──────────────────────────────────────────────
+const DEFAULT_SEAT = 'B104|0930 연수';
+// 사이트 화면에 얹는 관찰 코드: 인증 창 · 번호 칸 · 탭이 보이는지를 기록하고, 시험이 시키는 것(api.cmd)을 1초마다 받아 실행한다
+const PROBE = `<script>(function(){const p=(kind,text)=>fetch('/__ev',{method:'POST',body:JSON.stringify({kind,text})});window.__p=p;
+const m=document.getElementById('authModal'),n=document.getElementById('authNumber');let last='';
+const st=()=>{const d=getComputedStyle(m).display==='none'?'닫힘':'열림';if(d!==last){last=d;p('인증창',d);}};
+new MutationObserver(st).observe(m,{attributes:true});st();
+document.addEventListener('visibilitychange',()=>p('탭',document.visibilityState));
+n.addEventListener('input',()=>p('번호칸',n.value.length+'자리'));
+setInterval(async()=>{try{const c=await(await fetch('/__cmd')).text();if(c)eval(c);}catch{}},1000);})();</script>`;
+
+/**
+ * 시나리오(sc) 하나의 서버. sc 에서 쓰는 것:
+ *  seat: 자리가 나는 줄(「상품|강습명」 또는 「모집|상품|강습명」, 여러 줄이면 배열), openAt: 자리가 나는 때(초, 없으면 처음부터), closeAt: 자리가 없어지는 때,
+ *  always: 늘 자리가 있는 줄
+ *  fail(요청 이름, 상품코드, 초) → '500' · 'hang'(답하지 않음), available(초, 상품코드) → 'Y' · 'N'(신청 확인. 약속이면 그만큼 늦게 답함), otpSeconds · otpDelay(번째)
+ *  save(번째) → 저장 결과 코드 또는 '500', page: 사이트 화면에 더할 코드(글 또는 몇 번째 읽기인지 받는 함수), hangPage(번째): 사이트 화면이 답하지 않음,
+ *  slowPage(번째): 사이트 화면이 늦게 오는 시간(ms),
+ *  badPage(번째, 초) → '502'(사이트의 오류 화면) · 'cut'(연결이 끊겨 크롬의 오류 화면),
+ *  tgFail(번째, 글) → '500' · '403' · 'cut', updatesFail(요청, api): 답장 듣기(getUpdates)가 500
+ */
+async function startServer(sc, api) {
+  const { ev } = api;
+  const now = () => (Date.now() - api.t0) / 1000;
+  const rowsOf = (list) => [list || []].flat().map((s) => (s.split('|').length === 3 ? s : `${meta.group.code}|${s}`).split('|'));
+  const freeIn = (group, code) => {
+    const t = now();
+    const open = t >= (sc.openAt || 0) && t < (sc.closeAt || Infinity);
+    return Object.fromEntries([...rowsOf(sc.always), ...(open ? rowsOf(sc.seat || DEFAULT_SEAT) : [])].filter(([g, p]) => g === group && p === code).map(([, , name]) => [name, 1]));
+  };
+  const answerUpdates = (b, res, json) => {
+    api.waiters.splice(0).forEach((answer) => answer('conflict'));   // 진짜 텔레그램처럼: 새로 들으면 앞에 듣고 있던 것은 409 로 끊는다
+    if (b.offset === -1) { json({ ok: true, result: api.updates.slice(-1) }); return; }
+    const from = Number(b.offset) || 0;
+    const get = () => api.updates.filter((u) => u.update_id >= from);
+    ev('폴링', `getUpdates timeout=${b.timeout}`);
+    let over = false;
+    const answer = (why) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      if (why === 'conflict') json({ ok: false, error_code: 409, description: 'Conflict: terminated by other getUpdates request' }, 409);
+      else json({ ok: true, result: get() });
+    };
+    const timer = setTimeout(answer, (Number(b.timeout) || 0) * 1000);
+    res.on('close', () => { if (!over) { over = true; clearTimeout(timer); ev('폴링끊김', '답하기 전에 연결이 끊김(서비스 워커가 멈춤)'); } });
+    if (get().length) answer(); else api.waiters.push(answer);
+  };
+
+  const server = https.createServer(CERT, async (req, res) => {
+    const host = String(req.headers.host || '');
+    const url = req.url.split('?')[0];
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    const send = (code, type, s) => { if (!res.writableEnded && !res.destroyed) { res.writeHead(code, { 'Content-Type': `${type};charset=utf-8`, 'Cache-Control': 'no-store' }); res.end(s); } };
+    const json = (o, code = 200) => send(code, 'application/json', JSON.stringify(o));
+    const html = (s) => send(200, 'text/html', s);
+
+    if (host.startsWith('code.jquery.com')) { ev('jQuery', '요청을 받았지만 답하지 않음'); return; }
+    if (host.startsWith('api.telegram.org')) {
+      const b = data ? JSON.parse(data) : {};
+      if (url.endsWith('/getUpdates')) {
+        if (sc.updatesFail && sc.updatesFail(b, api)) { ev('듣기실패', `offset=${b.offset}`); json({ ok: false, error_code: 500, description: 'Internal Server Error' }, 500); return; }
+        answerUpdates(b, res, json);
+        return;
+      }
+      const bad = sc.tgFail && sc.tgFail(api.tgSent = (api.tgSent || 0) + 1, b.text);
+      if (bad) { ev('전송실패', `${bad} ${b.text}`); if (bad === 'cut') res.destroy(); else json({ ok: false, error_code: Number(bad), description: bad === '403' ? 'Forbidden: bot was blocked by the user' : 'Internal' }, Number(bad)); return; }
+      ev('텔레그램', b.text);
+      json({ ok: true, result: {} });
+      return;
+    }
+    if (url === '/__ev') { const e = JSON.parse(data); ev(e.kind, e.text); json({}); return; }
+    if (url === '/__cmd') { const c = api.cmd; api.cmd = ''; send(200, 'text/plain', c); return; }
+    if (url === '/__blank') { html('<title>다른 탭</title>'); return; }
+    if (url.startsWith('/sale/siteDetail/OCEANSIDE')) {
+      const k = api.loads = (api.loads || 0) + 1;
+      if (sc.hangPage && sc.hangPage(k)) { ev('페이지', `${k}번째 — 답하지 않음`); return; }
+      const broken = sc.badPage && sc.badPage(k, now());
+      if (broken) {
+        ev('페이지', `${k}번째 — 오류 화면(${broken})`);
+        if (broken === 'cut') req.socket.destroy(); else send(Number(broken), 'text/html', `<html><head><title>${broken}</title></head><body><h1>${broken}</h1></body></html>`);
+        return;
+      }
+      if (sc.slowPage) {
+        await sleep(sc.slowPage(k) || 0);
+        if (res.destroyed) { ev('페이지', `${k}번째 — 받기 전에 그만둠`); return; }
+      }
+      ev('페이지', `${k}번째 읽음`);
+      const own = typeof sc.page === 'function' ? sc.page(k) : sc.page;
+      html((sc.otpSeconds ? page('page.html').replaceAll('authTimeLeft = 180', `authTimeLeft = ${sc.otpSeconds}`) : page('page.html')) + PROBE + (own ? `<script>${own}</script>` : ''));
+      return;
+    }
+
+    const q = new URLSearchParams(data);
+    const name = url.split('/').pop();
+    const group = meta.groups.find((g) => g.code === q.get('productGroupCode')) || meta.group;
+    const product = meta.products.find((p) => p.code === q.get('productCode'));
+    const bad = sc.fail && url.startsWith('/company/') && sc.fail(name, product && product.code, now());
+    const mark = bad ? ` → ${bad}` : '';
+    if (name === 'selectProductGroupList' || name === 'selectProductList') ev('요청', `${name}${name === 'selectProductList' ? ` ${group.code}` : ''}${mark}`);
+    const free = name === 'selectSubProductListForClassLimit' ? freeIn(group.code, product.code) : {};
+    if (name === 'selectSubProductListForClassLimit') ev('표', `${group.code} ${product.code}${Object.keys(free).length ? ` · 자리: ${Object.keys(free).join(', ')}` : ''}${mark}`);
+    if (bad === 'hang') return;
+    if (bad) { send(Number(bad), 'text/plain', 'error'); return; }
+    switch (name) {
+      case 'selectProductGroupList': html(page('groups.html')); return;
+      // 어린이 모집에는 성인강습(초 · 중 · 고급) 모양의 상품분류만 둔다
+      case 'selectProductList': html(page('products.html').split(/(?=<div class="col-lg-3 col-md-6)/).filter((x) => group.code === meta.group.code || !/'B10[4-9]', 'productCard'/.test(x)).join('')); return;
+      case 'selectSubProductListForClassLimit': html(tableHtml(group, product, free)); return;
+      case 'selectAvailableCntForEducationReserve': { const yn = sc.available ? await sc.available(now(), product.code) : 'Y'; ev('신청확인', `${group.code} ${product.code} ${q.get('subProductCode')} ${yn}`); json({ availableYN: yn }); return; }
+      case 'insertTfOrderLogReqData': ev('입장', `${group.code} ${product.code} ${q.get('productSubName')}`); json({ resInsResult: 1 }); return;
+      case 'sendOTP': {
+        const n = api.sent = (api.sent || 0) + 1;
+        if (sc.otpDelay) await sleep(sc.otpDelay(n));
+        api.otp = String(100000 + Math.floor(Math.random() * 899999));
+        ev('인증발송', `${n}번째`);
+        json({ resultFlag: '0', otpCode: api.otp });
+        return;
+      }
+      case 'insertTfOrderLogOnlyRes': {
+        const r = sc.save ? sc.save(api.saves = (api.saves || 0) + 1) : 1;
+        ev('예약저장', `${group.code} ${product.code} 이름 ${q.get('userName') ? '있음' : '없음'} · 연락처 ${q.get('userPhoneNumber') ? '있음' : '없음'} → ${r}`);
+        if (r === '500') send(500, 'text/plain', 'error'); else json({ resInsResult: r });
+        return;
+      }
+      default: send(404, 'text/plain', '');
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return server;
+}
+
+// ── 한 번 돌리기 ───────────────────────────────────────────
+const removeDir = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* 임시 폴더라 남아도 된다 */ } };
+
+/**
+ * 시나리오 하나를 돌리고 { log, errors } 를 준다. 위의 서버 · 확장 설정에 더해:
+ *  seconds: 가장 오래 도는 시간, on(api, e): 일이 일어날 때마다(api.say 로 답장, api.cmd 로 사이트 화면에서 실행, api.finish 로 끝냄),
+ *  drive({ ctx, api }): 화면을 직접 눌러 보는 시험(playwright). 디버거가 붙으므로 워커 수명을 보는 시험에는 쓰지 않는다
+ */
+export async function run(sc, { echo = false } = {}) {
+  const log = new Log();
+  const api = sc.api = { t0: Date.now(), log, updates: [], waiters: [], cmd: '', otp: '', over: false, seen: {} };
+  api.ev = (kind, text) => {
+    const e = { at: (Date.now() - api.t0) / 1000, kind, text: String(text ?? '') };
+    log.events.push(e);
+    if (echo) console.log(line(e));
+    if (sc.on) sc.on(api, e);
+  };
+  api.say = (text, chat = { id: 1, first_name: '홍길동' }) => {   // 사용자가 텔레그램에 답장
+    api.ev('답장', text);
+    api.updates.push({ update_id: 1000 + api.updates.length, message: { chat, text } });
+    api.waiters.splice(0).forEach((answer) => answer());
+  };
+  api.finish = (ms = 1000) => setTimeout(() => { api.over = true; }, ms);
+
+  const server = await startServer(sc, api);
+  const { port } = server.address();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'os-rig-'));
+  const ext = makeExt(sc);
+  const hosts = ['reserv.tfunkorea.co.kr', 'api.telegram.org', ...(sc.hangJquery ? ['code.jquery.com'] : [])].map((h) => `MAP ${h} 127.0.0.1:${port}`);
+  const args = [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--ignore-certificate-errors', '--test-type',
+    `--host-resolver-rules=${[...hosts, `MAP * ~NOTFOUND${sc.hangJquery ? '' : ',EXCLUDE code.jquery.com'}`].join(',')}`,
+    // 마지막 것: 새 프로필은 개발자 모드가 꺼져 있어, 확장을 새로 읽으면(↻) 크로미움이 확장을 꺼 버린다
+    '--disable-features=LocalNetworkAccessChecks,DisableLoadExtensionCommandLineSwitch,ExtensionDisableUnsupportedDeveloper'];
+  const errors = [];
+  try {
+    if (sc.drive) {
+      const { chromium } = await import('playwright-core');
+      const ctx = await chromium.launchPersistentContext(profile, {
+        executablePath: CHROME, headless: true, args, ignoreDefaultArgs: ['--disable-extensions'], viewport: { width: 1400, height: 900 }, ignoreHTTPSErrors: true,
+      });
+      ctx.on('weberror', (e) => errors.push(String(e.error())));
+      try { await sc.drive({ ctx, api }); } catch (e) { errors.push(`시험이 끊김: ${String(e.message || e).split('\n')[0]}`); }
+      await ctx.close();
+    } else {
+      const chrome = spawn(CHROME, [`--user-data-dir=${profile}`, '--headless=new', '--window-size=1400,900', ...args, SITE_URL], { stdio: 'ignore' });
+      const until = Date.now() + sc.seconds * 1000;
+      while (Date.now() < until && !api.over) await sleep(200);
+      try { execFileSync('taskkill', ['/PID', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 이미 끝남 */ }
+      await sleep(800);
+    }
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    removeDir(profile);
+    removeDir(ext);
+  }
+  return { log, errors, api };
+}
+
+export const line = (e) => `${e.at.toFixed(1).padStart(6)}s  ${e.kind.padEnd(6, '　')} ${e.text.replace(/\n/g, ' ⏎ ').slice(0, 260)}`;

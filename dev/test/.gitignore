@@ -1,0 +1,7 @@
+# 받아 온 사이트 화면 · 만들어 쓰는 것
+site/
+ext/
+logs/
+node_modules/
+package-lock.json
+server.*

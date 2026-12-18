@@ -6,7 +6,6 @@
   --muted: #6b7385;
   --line: #dde2ea;
   --primary: #002555;
-  --accent: #12cfca;
   --danger: #c4352b;
   --ok: #1f8a4c;
   --hold: #a36a00;
@@ -19,31 +18,33 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 syst
 /* 항목은 카드로 감싸지 않고 제목줄 음영으로만 나눈다. 좁아지면 줄을 넘겨 감싼다 */
 main { max-width: 980px; margin: 0 auto; padding: 12px 16px; background: var(--card); min-height: 100vh; overflow-wrap: anywhere; }
 main > section + section { margin-top: 12px; }   /* 항목은 제목줄 음영으로 나눈다(hr 없음) */
-main h2 { margin: 0 0 8px; font-size: 17px; font-weight: 800; }
 /* 항목 제목줄: 음영 · 굵고 크게, 단추는 오른쪽 */
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; padding: 6px 8px 6px 12px; background: #e6ebf3; border-radius: 8px; }
 .head h2, .head h3 { margin: 0; font-size: 17px; font-weight: 800; color: var(--primary); }
-.head .actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-/* 접기 · 펼치기: 제목줄을 누르면 fold-body 를 숨긴다. 제목 옆 +(접힘) / −(펼침) */
+.head .actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.head .actions select { min-width: 0; }   /* 좁으면 고르기 칸이 줄고 단추는 그대로 */
+/* 접기 · 펼치기: 제목(단추)이나 제목줄을 누르면 fold-body 를 숨긴다. 제목 옆 +(접힘) / −(펼침) */
 section.fold > .head { cursor: pointer; user-select: none; }
 section.fold > .head .actions { cursor: default; }
-.fold-icon { display: inline-flex; width: 18px; height: 18px; color: var(--primary); }
+button.fold-btn { display: inline-flex; align-items: center; gap: 8px; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; }
+.fold-icon { display: inline-flex; }
 .fold-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
 section.fold.closed .fold-body { display: none; }
 .head-note { font-size: 13px; font-weight: 600; color: var(--muted); }
-#monitorBadge.on { color: var(--ok); }
+.head-note.on { color: var(--ok); }
+.head-note.bad { color: var(--danger); }   /* 감시가 돌지 않음 · 텔레그램으로 보내지 못함 */
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .row.end { justify-content: flex-end; margin-top: 10px; }
 .status-line { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
 .progress-text { margin: 4px 0 8px; padding: 6px 10px; border-left: 3px solid var(--primary); background: var(--bg); white-space: pre-wrap; font-weight: 600; }
-.tools-row { margin-top: 4px; }
+.problem { margin: 4px 0 8px; padding: 6px 10px; border-left: 3px solid var(--danger); background: var(--bg); color: var(--danger); font-size: 13px; }
 /* 선형 아이콘 단추: 모두 둥근 모서리 사각형 */
-button.icon { width: 32px; height: 32px; padding: 0; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; color: var(--primary); background: #fff; }
+button.icon { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; color: var(--primary); background: #fff; }
 button.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 button.icon.small { width: 26px; height: 26px; padding: 0; border-radius: 6px; }
 button.icon.small svg { width: 15px; height: 15px; }
 button.icon.primary { background: var(--primary); color: #fff; }
-button.icon.danger, button.icon[data-act="del"], button.icon[data-act="delApp"] { color: var(--danger); }
+button.icon.danger, button.icon[data-act="del"], button.icon[data-app] { color: var(--danger); }
 #toggleMonitor { color: var(--ok); border-color: var(--ok); }
 #toggleMonitor.on { color: var(--danger); border-color: var(--danger); }
 button.icon.spin svg { animation: spin 1s linear infinite; }
@@ -57,14 +58,15 @@ table.watch td.none { color: var(--line); }
 table.watch.tight th, table.watch.tight td { padding: 3px 4px; }   /* 패널이 좁아 시간 머리칸을 줄였을 때 */
 table.watch td.free { color: var(--ok); font-weight: 700; }
 table.watch td.applying { outline: 2px solid var(--danger); outline-offset: -2px; }   /* 지금 신청 중인 강습 */
-table.watch.legend td { font-weight: 700; min-width: 34px; }
-table.watch.legend.tight td { min-width: 0; }   /* 줄일 때는 칸 최소 폭도 푼다(안 풀면 5 로 줄여도 34px 그대로) */
 table.watch.legend { margin-top: 8px; }
-table.watch.legend td { cursor: pointer; }
+table.watch.legend td { min-width: 34px; font-weight: 700; cursor: pointer; }
+table.watch.legend td.none { cursor: default; }
+table.watch.legend.tight td { min-width: 0; }   /* 줄일 때는 칸 최소 폭도 푼다(안 풀면 5 로 줄여도 34px 그대로) */
+table.watch.legend tr.group th { font-size: 12px; color: var(--muted); background: var(--bg); }   /* 모집이 여럿일 때 모집 제목 줄 */
 table.watch.legend td.faded { opacity: .3; }
 table.watch.legend td.picked { outline: 3px solid var(--primary); outline-offset: -3px; }
 .chart svg rect { cursor: pointer; }
-/* 그래프 막대 폭 단추(10분 · 1시간 · 3시간) */
+/* 그래프 막대 폭 단추(5초 ~ 전체) */
 .seg { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
 .seg button { padding: 3px 10px; font-size: 12px; border-radius: 7px; }
 .seg button.on { background: var(--primary); border-color: var(--primary); color: #fff; }
@@ -84,19 +86,18 @@ button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; b
 button:hover:not(:disabled) { border-color: var(--primary); }
 button:disabled { opacity: .4; cursor: default; }
 button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
-button.primary.on { background: var(--danger); border-color: var(--danger); }
 button.danger { color: var(--danger); }
 button.small { padding: 2px 8px; font-size: 12px; }
 label.check { display: inline-flex; align-items: center; gap: 4px; }
 .items { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
 .items li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: var(--bg); }
-.items .rank { font-weight: 700; color: var(--primary); min-width: 44px; }
 .items .tools { margin-left: auto; display: inline-flex; gap: 4px; }
 .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: #e6ebf3; }
 .st-done .badge { background: #dcf3e5; color: var(--ok); }
-.st-hold .badge { background: #fbefd8; color: var(--hold); }
+.st-hold .badge, .badge.ended { background: #fbefd8; color: var(--hold); }
+.items .group { font-size: 12px; }
 .picker { margin-top: 6px; }
-/* 잔여석: 최근 기록 한 줄 + 10분 단위 최고 잔여석 막대그래프 */
+/* 잔여석: 지금 빈 자리 + 최근 기록 한 줄 + 최고 잔여석 막대그래프 */
 .log-line { margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
 .charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }   /* minmax(0,…): 넓은 표가 그래프 칸을 패널 밖으로 밀지 않게 */
 .chart { margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
@@ -142,5 +143,7 @@ label.check { display: inline-flex; align-items: center; gap: 4px; }
 .guide ol { margin: 6px 0; padding-left: 20px; }
 .guide li { margin-bottom: 4px; }
 .guide code { font-size: 12px; background: #e6ebf3; padding: 0 4px; border-radius: 4px; }
-button.icon.on#tgHelp { background: var(--primary); color: #fff; border-color: var(--primary); }
+#tgHelp.on { background: var(--primary); color: #fff; border-color: var(--primary); }
+.chats { margin: 8px 0 0; font-size: 13px; }
+.chats:empty { margin: 0; }
 @keyframes guide-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }

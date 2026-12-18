@@ -3,10 +3,16 @@
   "name": "오션사이드 수영장 수강신청 도우미",
   "version": "0.1.0",
   "description": "거제 오션사이드수영장 강습 잔여석을 일정 간격으로 확인해 기록하고, 신청인별 우선순위대로 신청을 진행합니다. 인증번호는 텔레그램으로 받아 넣습니다.",
+  "minimum_chrome_version": "111",
+  "icons": {
+    "16": "src/icons/16.png",
+    "48": "src/icons/48.png",
+    "128": "src/icons/128.png"
+  },
   "permissions": [
     "storage",
     "unlimitedStorage",
-    "tabs"
+    "alarms"
   ],
   "host_permissions": [
     "https://reserv.tfunkorea.co.kr/*",
@@ -16,7 +22,11 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "오션사이드 예약 사이트와 대시보드(서랍) 열기"
+    "default_title": "오션사이드 예약 사이트와 대시보드(서랍) 열기",
+    "default_icon": {
+      "16": "src/icons/16.png",
+      "32": "src/icons/32.png"
+    }
   },
   "content_scripts": [
     {
@@ -35,6 +45,13 @@
       ],
       "js": [
         "src/shared/site.js",
+        "src/content/link.js",
+        "src/content/drawer.js",
+        "src/content/screen.js",
+        "src/content/watch.js",
+        "src/content/stage.js",
+        "src/content/otp.js",
+        "src/content/booking.js",
         "src/content/content.js"
       ],
       "run_at": "document_idle"
@@ -43,11 +60,7 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "src/ui/dashboard.html",
-        "src/ui/dashboard.js",
-        "src/styles/app.css",
-        "src/shared/site.js",
-        "src/shared/db.js"
+        "src/ui/dashboard.html"
       ],
       "matches": [
         "https://reserv.tfunkorea.co.kr/*"

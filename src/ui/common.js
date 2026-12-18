@@ -1,0 +1,198 @@
+/*
+ * 대시보드가 함께 쓰는 것: 요소 찾기 · 글 다듬기 · 아이콘 · 접기, 저장된 값(state)과 그리기.
+ * 대시보드의 파일은 common → catalog → wishes → seats → csv → telegram → dashboard 차례로 읽히고(dashboard.html), OSU 로 서로 이어진다.
+ * 모든 값은 이 컴퓨터의 chrome.storage.local에만 저장된다(성명 · 연락처 · 봇 토큰 포함). 고치는 것은 store.js(OSS)로 한다.
+ */
+var OSU = globalThis.OSU || (globalThis.OSU = {});
+(function (OSU) {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = (n) => String(n).padStart(2, '0');
+  const uniq = (arr) => [...new Set(arr)];
+  const num = (n) => Number(n || 0).toLocaleString('ko-KR');
+
+  // ── 시각 ──────────────────────────────────────────────────
+  /** HH:mm */
+  const hhmm = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  /** 12/16 14:03 */
+  const mdhm = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${hhmm(t)}`; };
+  /** YYYY.MM.DD HH:mm:ss */
+  const stamp = (t) => { if (!t) return '-'; const d = new Date(t); return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())} ${hhmm(t)}:${pad(d.getSeconds())}`; };
+  /** 강습 시간 「0530」 → 「05:30」 */
+  const timeLabel = (t) => (t ? `${t.slice(0, 2)}:${t.slice(2)}` : '시간 없음');
+
+  // ── 아이콘 ────────────────────────────────────────────────
+  // 선형 아이콘(stroke 만, 24칸). 단추는 data-icon 으로 고르고 글은 title · aria-label 로 둔다
+  const ICON_PATHS = {
+    play: '<path d="M7 4.5v15l12-7.5z"/>',
+    help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6"/><path d="M12 17.2v.1"/>',
+    upload: '<path d="M12 15V3.5"/><path d="M7 8l5-5 5 5"/><path d="M4 15v4.5h16V15"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+    refresh: '<path d="M20 12a8 8 0 1 1-2.6-5.9L20 8.5"/><path d="M20 3.5v5h-5"/>',
+    external: '<path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M19 14v6H4V5h6"/>',
+    test: '<path d="M9 3h6"/><path d="M10 3v6l-5.5 10a1.3 1.3 0 0 0 1.2 2h12.6a1.3 1.3 0 0 0 1.2-2L14 9V3"/><path d="M7.5 15h9"/>',
+    userPlus: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6"/><path d="M16 11h6"/>',
+    plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
+    minus: '<path d="M5 12h14"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+    save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4"/><path d="M8 20v-6h8v6"/>',
+    send: '<path d="M21 3 10 14"/><path d="M21 3l-6.5 18-4.5-7-7-4.5z"/>',
+    download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+    trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/>',
+    close: '<path d="M6 6l12 12"/><path d="M18 6 6 18"/>',
+    undo: '<path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5"/><path d="M4 3.5v5h5"/>',
+  };
+  const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ''}</svg>`;
+  function setIcon(btn, name, label) {
+    btn.dataset.icon = name;
+    btn.innerHTML = icon(name);
+    if (label) btn.title = label;
+    btn.setAttribute('aria-label', btn.title);
+    btn.classList.add('icon');
+  }
+  document.querySelectorAll('button[data-icon]').forEach((b) => setIcon(b, b.dataset.icon));
+  const iconBtn = (name, label, attrs = '') => `<button type="button" class="icon small" title="${label}" aria-label="${label}" ${attrs}>${icon(name)}</button>`;
+  const options = (list, selected) => list.map(([v, label]) => `<option value="${esc(v)}"${v === selected ? ' selected' : ''}>${esc(label)}</option>`).join('');
+
+  // ── 접기 · 펼치기: 제목(단추)이나 제목줄을 누르면 그 항목의 fold-body 를 접는다. 상태는 이 확장의 localStorage 에(서랍 · 새 탭 같이 씀) ──
+  const FOLD_KEY = 'os.folds';
+  const FOLD_DEFAULT = { monitor: true, catalog: true };   // 처음엔 감시 · 강습 목록을 접어 둔다
+  function readFolds() { try { return { ...FOLD_DEFAULT, ...JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') }; } catch { return { ...FOLD_DEFAULT }; } }
+  function applyFold(sec, closed) {
+    sec.classList.toggle('closed', closed);
+    const btn = sec.querySelector('.fold-btn');
+    btn.setAttribute('aria-expanded', String(!closed));
+    btn.querySelector('.fold-icon').innerHTML = icon(closed ? 'plus' : 'minus');
+  }
+  function fold(sec, closed) {
+    localStorage.setItem(FOLD_KEY, JSON.stringify({ ...readFolds(), [sec.dataset.fold]: closed }));
+    applyFold(sec, closed);
+    if (!closed) OSU.render();   // 접힌 동안 미뤄 둔 그림을 그린다
+  }
+  const isFolded = (el) => !!el.closest('section.fold.closed');
+  document.querySelectorAll('section.fold').forEach((sec) => {
+    const head = sec.querySelector('.head');
+    const h2 = head.querySelector('h2');
+    h2.innerHTML = `<button type="button" class="fold-btn" title="눌러서 접기 / 펼치기">${h2.innerHTML}<span class="fold-icon"></span></button>`;
+    applyFold(sec, !!readFolds()[sec.dataset.fold]);
+    head.addEventListener('click', (e) => {
+      if (!e.target.closest('.actions')) fold(sec, !sec.classList.contains('closed'));   // 제목줄의 단추 · 고르기 칸은 접기와 상관없이
+    });
+  });
+
+  // ── 그리기 ────────────────────────────────────────────────
+  // 감시 중에는 저장된 값이 몇 초마다 바뀐다. 바뀐 글만 그려 초점 · 스크롤 · 열어 둔 고르기 칸을 지킨다
+  const painted = new WeakMap();   // 요소 → 마지막으로 그린 html
+  let openSelect = null;           // 펼쳐져 있을 수 있는 고르기 칸(펼쳤는지 알려 주는 것이 없어, 누른 뒤 고르거나 손을 떼기 전까지로 본다)
+  let late = false;                // 그 칸 때문에 미뤄 둔 그리기가 있는가
+  /** el 안을 html 로 그린다(같으면 그대로 둔다). 다시 그리면 초점을 같은 data-f 로 돌려준다.
+   *  그 안의 고르기 칸을 펼쳐 둔 중이면 손을 뗄 때까지 미룬다. force: 사용자가 방금 바꾼 것을 저장했을 때처럼 바로 그린다 */
+  function paint(el, html, force) {
+    if (painted.get(el) === html) return false;
+    const a = document.activeElement;
+    const inside = !!a && a !== el && el.contains(a);
+    if (inside && !force && a === openSelect) { late = true; return false; }
+    const key = inside && a.dataset.f;
+    el.innerHTML = html;
+    painted.set(el, html);
+    const back = key && el.querySelector(`[data-f="${CSS.escape(key)}"]`);
+    if (back) back.focus({ preventScroll: true });
+    return true;
+  }
+  document.addEventListener('pointerdown', (e) => { openSelect = e.target.closest('select'); }, true);
+  document.addEventListener('keydown', (e) => { if (e.key !== 'Tab') openSelect = e.target.closest('select'); }, true);
+  ['change', 'focusout'].forEach((type) => document.addEventListener(type, () => {
+    openSelect = null;
+    if (late) { late = false; setTimeout(() => OSU.render()); }
+  }, true));
+
+  // ── 저장된 값 ─────────────────────────────────────────────
+  const KEYS = ['settings', 'applicants', 'wishes', 'catalog', 'latest', 'status', 'progress', 'stall', 'tgError', 'watching'];
+  const raw = {};
+  const state = { settings: {}, applicants: [], wishes: [], catalog: null, status: {} };
+  OSU.views = [];   // 저장된 값이 바뀌면 부를 그리기 함수들. force 를 받는다
+  /** 화면이 가려져 있으면(다른 탭 · 최소화) 그리지 않고, 다시 보일 때 그린다 */
+  OSU.render = (force = false) => { if (!document.hidden) OSU.views.forEach((view) => view(force)); };
+  document.addEventListener('visibilitychange', () => OSU.render());
+
+  function take(values) {
+    KEYS.forEach((k) => { if (k in values) raw[k] = values[k]; });
+    Object.assign(state, raw, { settings: raw.settings || {}, status: raw.status || {}, catalog: raw.catalog || null },
+      OS.wishesFrom(raw.applicants, raw.wishes, raw.catalog));
+  }
+  let soon = null;
+  OSU.start = async () => {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area !== 'local' || !Object.keys(ch).some((k) => KEYS.includes(k))) return;
+      take(Object.fromEntries(Object.entries(ch).map(([k, v]) => [k, v.newValue])));
+      if (!soon) soon = setTimeout(() => { soon = null; OSU.render(); }, 30);   // 잇따른 저장은 한 번에
+    });
+    take(await chrome.storage.local.get(KEYS));
+    OSU.render();
+    setInterval(() => OSU.render(), 30 * 1000);   // 저장이 없어도 시간이 지나면 달라지는 것(오래된 잔여석 · 그래프 시각)
+  };
+  /** 사용자가 바꾼 것을 저장하고 바로 그린다. work: OSS 로 고치는 약속 */
+  OSU.saved = async (work) => {
+    take(await work || {});
+    OSU.render(true);
+  };
+
+  // ── 서비스 워커 · 사이트 탭에 묻기 ──────────────────────────
+  const OLD_WORKER = '모르는 요청';
+  /** 서비스 워커에 부탁한다. 안 되면 까닭을 담은 오류를 낸다 */
+  OSU.call = async (msg) => {
+    const r = await chrome.runtime.sendMessage(msg);
+    if (r && r.ok) return r;
+    throw new Error(r && r.error === OLD_WORKER ? '확장을 아직 새로 읽지 않았습니다. chrome://extensions 에서 이 확장의 ↻ 를 눌러 주세요.' : (r && r.error) || '');
+  };
+  /** 감시하는 탭(없으면 열려 있는 사이트 탭). 사이트 탭이 없으면 undefined */
+  OSU.siteTab = async () => {
+    const tabs = await chrome.tabs.query({ url: OS.SITE_TABS });
+    return tabs.find((t) => t.id === state.status.runnerTab) || tabs[0];
+  };
+  /** 지금 신청 중이면 { wishId, label, entered }, 아니면 null */
+  OSU.booking = async () => {
+    const tab = await OSU.siteTab();
+    if (!tab) return null;
+    const wait = new Promise((r) => setTimeout(r, 1500));
+    const pong = await Promise.race([chrome.tabs.sendMessage(tab.id, { type: 'ping' }).catch(() => null), wait]);
+    return pong && pong.booking ? pong : null;
+  };
+  /** 신청 중인 줄에 닿는 일이면 그만두게 된다고 알리고 물어본다. 해도 되면 true. ids 가 없으면 어느 줄이든 */
+  OSU.mayStop = async (ids, what) => {
+    const b = await OSU.booking();
+    if (!b || (ids && !ids.includes(b.wishId))) return true;
+    return confirm(`지금 「${b.label || '수강신청 목록의 한 줄'}」을(를) 신청하고 있습니다.\n${what} 신청을 그만두고${b.entered ? ' 잡은 자리를 놓습니다' : ' 감시로 돌아갑니다'}. 계속할까요?`);
+  };
+
+  // ── 잔여석 ────────────────────────────────────────────────
+  const FRESH_MS = 10 * 60 * 1000;   // 이 안에 본 값만 「지금」 값으로 보여 준다
+  OSU.isFresh = (r, now = Date.now()) => !!r && now - (r.t || 0) < FRESH_MS;
+  OSU.seat = (groupCode, productCode, name) => ((state.latest && state.latest.rows) || [])
+    .find((r) => r.groupCode === groupCode && r.productCode === productCode && r.name === name);
+  /** 강습을 고르는 표 줄 이름은 세 글자까지: 「골드초급」 → 「골드초」.
+   *  같은 특징이 두 상품분류에 있으면, 특징 이름에 상품분류 이름이 들어 있는 쪽(성인강습(초급)의 골드초급)은 상품분류를 앞에 둔다 → 「초급골」 */
+  OSU.rowLabel = function (level, productName, dup) {
+    const lv = OS.shortLevel(level);
+    const ps = OS.shortProduct(productName);
+    if (dup && ps && lv !== ps && lv.includes(ps)) return (ps + lv.replace(ps, '')).slice(0, 3);
+    return lv.slice(0, 3);
+  };
+
+  // ── 시간별 표: 머리칸(시간)은 data-t 에 원래 값을 두고, 표가 패널보다 넓으면 05:30 → 530 → 5 로 줄인다 ──
+  const TIME_SHORT = [timeLabel, (t) => `${+t.slice(0, 2)}${t.slice(2)}`, (t) => `${+t.slice(0, 2)}`];
+  OSU.timeTh = (t) => (t ? `<th data-t="${esc(t)}" title="${timeLabel(t)}">${timeLabel(t)}</th>` : '<th>Any</th>');
+  function fitTable(table) {
+    const wrap = table.closest('.table-wrap');
+    if (!wrap || !wrap.clientWidth) return;
+    const ths = [...table.querySelectorAll('th[data-t]')];
+    for (let lv = 0; lv < TIME_SHORT.length; lv++) {
+      ths.forEach((th) => { th.textContent = TIME_SHORT[lv](th.dataset.t); });
+      table.classList.toggle('tight', lv > 0);
+      if (table.scrollWidth <= wrap.clientWidth) break;
+    }
+  }
+  OSU.fitTables = () => document.querySelectorAll('.table-wrap > table.watch').forEach(fitTable);
+
+  Object.assign(OSU, { $, esc, uniq, num, hhmm, mdhm, stamp, timeLabel, setIcon, iconBtn, options, fold, isFolded, paint, state });
+})(OSU);
