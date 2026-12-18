@@ -134,9 +134,9 @@
     if (!(r && r.close)) return false;
     OSC.banner(`${leave || '신청이 끝났습니다.'}\n다른 탭이 감시하고 있어 이 탭은 10초 뒤 닫습니다.`);
     await OSC.sleep(CLOSE_MS);
-    if (busy()) return false;   // 그 사이 사람이 이 탭을 쓰기 시작했다
-    await OSC.send({ type: 'closeTab' });
-    return true;
+    const stay = busy();   // 그 사이 사람이 이 탭을 쓰기 시작했다
+    await OSC.send({ type: 'closeTab', stay });
+    return !stay;
   }
 
   /** 자리가 난 줄(OSC.nextWish 가 고른 것)을 신청한다. 끝나거나 그만둘 때까지 돌아오지 않는다 */

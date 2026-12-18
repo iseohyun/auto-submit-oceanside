@@ -2,10 +2,12 @@
  * 감시 · 신청 시나리오(화면은 사이트 탭 그대로, 서버와 텔레그램은 모의). 대시보드 화면은 ui.mjs.
  * 하나 = { name, title, seconds, …설정(rig.mjs 참고), check(log, api) → [[조건, 맞는가]] }
  */
-import { BANDABI_CATALOG, BANDABI_URL, CATALOG, GROUPS, SITE, SITE_URL, wish } from './rig.mjs';
+import { BANDABI_CATALOG, BANDABI_URL, CATALOG, GROUPS, KAKAO, SITE, SITE_URL, wish } from './rig.mjs';
 
 const TG = '텔레그램';
 const ASK = /온 인증번호 6자리/;           // 봇이 인증번호를 묻는 글
+/** 당사자 안내문(봇이 물을 때 끝에 붙는 복사 상자): 마감 시각 · 몇 번째 */
+const RELAY = /^\[자동응답\] 예약대기중입니다\. 티펀코리아\(tifun\)으로부터 온 인증 메시지\[숫자 6자리\]를 공유해주세요\. 공유기한은 3분입니다\. (\d\d:\d\d)까지 공유해주셔야 합니다\((\d\/5)\)\n\(이 메시지의 응답은 운영자에게 알림이 가지 않습니다\)$/;
 const DONE = /✅ 신청 완료/;
 const STALL = /⏸ 감시가 멈췄습니다/;
 const BACK = /▶️ 감시가 다시/;
@@ -90,19 +92,40 @@ const otp = [
   },
   // 사이트는 3분을 1초 타이머로 세는데, 크롬은 오래 뒤에 있는 탭의 타이머를 1분에 한 번만 깨운다 → 인증 창이 몇 시간도 열려 있고, 그동안 번호를 쓸 수 있다
   {
-    name: 'long-open', title: '인증 창이 3분이 지나도 열려 있음(뒤 탭) → 그 뒤에 온 답장도 씀', otpSeconds: 3600, hideAfter: 8, on: answer(185), seconds: 215,
-    check: (log) => [['번호는 1번만 받음', log.count('인증발송') === 1], done(log)],
+    name: 'long-open', title: '인증 창이 3분이 지나도 열려 있음(뒤 탭) → 3분에 저절로 새로 받고, 그 뒤에 온 답장(새 번호)으로 완료', otpSeconds: 3600, hideAfter: 8, on: answer(185), seconds: 215,
+    check: (log) => [['3분에 저절로 1번 더 받음', log.count('인증발송') === 2 && log.count(TG, /3분 동안 답이 없어 인증번호를 다시 보냈습니다\(2번째\)/) === 1], done(log)],
   },
   {
-    name: 'long-resend', title: '3분이 지나도 열려 있는 인증 창 · 「다시」 → 3분 안이면 온 번호를 기다리고, 지났으면 새로 받음', otpSeconds: 3600, seconds: 60,
+    name: 'long-resend', title: '3분 안의 「다시」는 새로 받지 않고 온 번호를 기다림 → 3분이 지나면 저절로 새로 받음', otpSeconds: 3600, seconds: 60,
     patches: [['src/content/otp.js', 'const CODE_MS = 3 * 60 * 1000;', 'const CODE_MS = 12 * 1000;']],
     on(api, e) {
       if (e.kind !== TG) return;
       if (/다시 보냈습니다\(2번째\)/.test(e.text)) setTimeout(() => api.say(api.otp), 2000);
-      else if (ASK.test(e.text)) [3, 16].forEach((sec) => setTimeout(() => api.say('다시'), sec * 1000));
+      else if (ASK.test(e.text) && !api.said) { api.said = true; setTimeout(() => api.say('다시'), 3000); }
       if (DONE.test(e.text)) api.finish();
     },
-    check: (log) => [['3분 안에는 새로 받지 않음', log.count(TG, /새로 받지 않았습니다/) === 1], ['그 뒤에는 새로 받음', log.count('인증발송') === 2], done(log)],
+    check: (log) => [['3분 안에는 새로 받지 않음', log.count(TG, /새로 받지 않았습니다[\s\S]*저절로 새로 받습니다/) === 1], ['3분이 지나 저절로 새로 받음', log.count('인증발송') === 2 && log.count(TG, /3분 동안 답이 없어/) === 1], done(log)],
+  },
+  {
+    name: 'auto-resend', title: '답이 없으면 3분마다 저절로 새로 받음(뒤 탭, 창이 열려 있음) → 5번에서 멈추고 5번째 번호로 완료', otpSeconds: 3600, seconds: 120,
+    patches: [['src/content/otp.js', 'const CODE_MS = 3 * 60 * 1000;', 'const CODE_MS = 10 * 1000;']],
+    on(api, e) {
+      if (e.kind !== TG) return;
+      if (/다시 보냈습니다\(5번째\)/.test(e.text)) setTimeout(() => api.say(api.otp), 15000);   // 5번째 뒤에는 3분이 지나도 더 받지 않는다
+      if (DONE.test(e.text)) api.finish();
+    },
+    check: (log) => [['저절로 4번 더 받음(모두 5번)', log.count('인증발송') === 5 && log.count(TG, /3분 동안 답이 없어 인증번호를 다시 보냈습니다/) === 4],
+      ['안내문도 n/5', log.count('복사', /\(5\/5\)/) === 1], done(log)],
+  },
+  {
+    name: 'auto-expire', title: '인증 창이 3분 만료로 닫힘(앞 탭) → 기다리지 않고 저절로 새로 받음', otpSeconds: 10, seconds: 60,
+    patches: [['src/content/otp.js', 'const CODE_MS = 3 * 60 * 1000;', 'const CODE_MS = 10 * 1000;']],
+    on(api, e) {
+      if (e.kind !== TG) return;
+      if (/다시 보냈습니다\(2번째\)/.test(e.text)) setTimeout(() => api.say(api.otp), 2000);
+      if (DONE.test(e.text)) api.finish();
+    },
+    check: (log) => [['저절로 1번 더 받음', log.count('인증발송') === 2 && log.count(TG, /3분 동안 답이 없어/) === 1], ['만료 안내 없이', log.count(TG, /인증 시간\(3분\)이 지났습니다/) === 0], done(log)],
   },
   {
     name: 'limit', title: '인증번호 5번을 다 쓴 뒤 「다시」 → 화면에서 직접 열고 답장', otpSeconds: 5, seconds: 200,
@@ -118,6 +141,29 @@ const otp = [
   {
     name: 'slow', title: '인증 발송의 답이 70초 늦음 → 늦게 열린 창에서 이어감', otpDelay: () => 70000, on: answer(3), seconds: 130,
     check: (log) => [['번호는 1번만 받음', log.count('인증발송') === 1], ['창이 열리지 않았다는 안내', log.count(TG, /창이 열리지 않았습니다/) === 1], done(log)],
+  },
+  {
+    name: 'relay-note', title: '당사자 안내문(누르면 복사): 마감 시각 · 몇 번째(1/5 → 「다시」 → 2/5)', otpSeconds: 5, seconds: 90,
+    on(api, e) {
+      if (e.kind !== TG) return;
+      if (/인증 시간\(3분\)이 지났습니다/.test(e.text) && !api.again) { api.again = true; setTimeout(() => api.say('다시'), 1500); }
+      else if (/다시 보냈습니다\(2번째\)/.test(e.text)) setTimeout(() => api.say(api.otp), 1500);
+      if (DONE.test(e.text)) api.finish();
+    },
+    check(log, api) {
+      const opens = log.all('인증창', /열림/).map((x) => x.at);
+      const asks = log.all(TG, ASK);
+      const copies = log.all('복사');
+      const hhmm = (sec) => { const d = new Date(api.t0 + sec * 1000); return [d.getHours(), d.getMinutes()].map((x) => String(x).padStart(2, '0')).join(':'); };
+      // 마감 시각 = 인증 창이 열린 때 + 3분(분 아래 버림). 창이 열린 기록과 확장이 잰 때가 몇 초 다를 수 있다
+      const ok = (c, n, open) => { const m = c && RELAY.exec(c.text); return !!m && m[2] === `${n}/5` && [-5, 5].some((s) => hhmm(open + 180 + s) === m[1]); };
+      return [
+        ['묻는 글마다 끝에 안내문 상자', asks.length === 2 && copies.length === 2 && asks.every((a, i) => a.text.endsWith(`\n${copies[i].text}`))],
+        ['첫 안내문: 존댓말 그대로 · 마감 시각 · (1/5)', ok(copies[0], 1, opens[0])],
+        ['「다시」 뒤: 새 마감 시각 · (2/5)', ok(copies[1], 2, opens[1])],
+        done(log),
+      ];
+    },
   },
   {
     name: 'manual', title: '사람이 화면의 인증 창에 직접 입력', seconds: 60,
@@ -478,6 +524,12 @@ const sameSite = [
     check: (log) => [
       ['셋은 함께 입장', log.count('입장') === 4 && log.all('입장').slice(0, 3).every((e) => e.at < log.at(TG, DONE))],
       ['넷째는 하나가 끝난 뒤에', log.at('입장', /B103/) > log.at(TG, DONE)],
+      // 신청이 끝나 10초 뒤 닫힐 탭을 감시 탭으로 깨우면, 그 10초 동안 아무도 감시하지 않고 그 탭도 닫히지 않고 남는다
+      ['넷째가 입장한 뒤에도 감시가 이어짐', (() => {
+        const d = log.at('입장', /B103/);
+        const t = [d, ...log.all('표').map((e) => e.at).filter((x) => x > d && x <= 95)];
+        return t.length > 1 && Math.max(...t.slice(1).map((x, i) => x - t[i])) < 9;
+      })()],
       ['다른 신청의 번호를 넣지 않음', log.count(TG, /맞지 않습니다/) === 0],
       ['신청 완료 4번', log.count(TG, DONE) === 4],
       ['끝나면 사이트 탭 하나', (log.all('탭수')[0] || {}).text === '1'],
@@ -526,4 +578,72 @@ const sites = [
     [(log) => ['어느 것인지 한 번 물음', log.count(TG, /어느 것인지 모릅니다/) === 1]]),
 ];
 
-export default [...speed, ...otp, ...stopping, ...failing, ...order, ...trouble, ...watch, ...telegram, ...sites, ...sameSite];
+// ── 카톡 중계 ───────────────────────────────────────────────
+// 신청인이 운영자 카톡으로 보낸 번호. 중계 프로그램(relay/host.mjs, 크롬 네이티브 메시징) 대신 모의 서버(/__kakao)가 api.kakao 로 넣은 글을 준다(KAKAO 사본)
+const MOM = '엄마';   // 신청인 홍길동이 운영자 카톡에 보이는 이름
+const kakaoSeed = (on = true) => ({ applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000', kakao: MOM }], settings: { kakao: { on } } });
+const VIA = /카카오톡\(엄마\)으로 온 번호를 넣습니다/;
+const opened = (e) => e.kind === '인증창' && e.text === '열림';
+const kakao = [
+  {
+    name: 'kakao-relay', title: '카톡 중계: 신청인이 카톡으로 보낸 번호를 저절로 넣음(창이 열리기 전 글 · 다른 사람 글은 넣지 않음)', seconds: 90, patches: [KAKAO], seed: kakaoSeed(),
+    on(api, e) {
+      if (opened(e) && !api.kk) {
+        api.kk = true;
+        api.kakao(MOM, '111111', { ago: 30 });   // 창이 열리기 전에 보낸 번호(지난 신청 것)
+        setTimeout(() => api.kakao('김철수', '222222'), 2000);   // 다른 사람
+        setTimeout(() => api.kakao(MOM, `인증번호 [${api.otp}] 입니다`), 4000);
+      }
+      if (e.kind === TG && DONE.test(e.text)) api.finish();
+    },
+    check: (log) => [['🔐 물음에 카톡 중계 안내', log.count(TG, /📲 카톡 중계: 「엄마」/) >= 1], ['카톡 번호를 넣었다고 알림', log.count(TG, VIA) === 1],
+      ['번호는 한 번만 넣음(앞 글 · 다른 사람 글은 넣지 않음)', log.count('번호칸', /^6자리/) === 1], ['텔레그램 답장 없이', log.count('답장') === 0], done(log)],
+  },
+  {
+    name: 'kakao-wrong', title: '카톡 중계: 틀린 번호 → 다시 물음, 같은 틀린 번호가 대화 원문으로 다시 들어와도 넣지 않고 맞는 번호로 완료', seconds: 90, patches: [KAKAO], seed: kakaoSeed(),
+    on(api, e) {
+      if (opened(e) && !api.kk) { api.kk = true; setTimeout(() => api.kakao(MOM, '000000'), 2000); }
+      if (e.kind === TG && /인증번호가 맞지 않습니다/.test(e.text) && !api.kk2) {
+        api.kk2 = true;
+        api.kakao(MOM, '000000', { source: 'kakaotalk' });
+        setTimeout(() => api.kakao(MOM, api.otp), 5000);
+      }
+      if (e.kind === TG && DONE.test(e.text)) api.finish();
+    },
+    check: (log) => [['틀렸다고 한 번 다시 물음', log.count(TG, /인증번호가 맞지 않습니다/) === 1], ['번호는 두 번만 넣음', log.count('번호칸', /^6자리/) === 2], done(log)],
+  },
+  {
+    name: 'kakao-off', title: '카톡 중계를 끄면 카톡 번호를 넣지 않고 중계 프로그램도 부르지 않음(텔레그램 답장으로 완료)', seconds: 90, patches: [KAKAO], seed: kakaoSeed(false),
+    on(api, e) {
+      if (opened(e) && !api.kk) { api.kk = true; setTimeout(() => api.kakao(MOM, api.otp), 1000); }
+      if (e.kind === TG && ASK.test(e.text) && !api.said) { api.said = true; setTimeout(() => api.say(api.otp), 10000); }
+      if (e.kind === TG && DONE.test(e.text)) api.finish();
+    },
+    check: (log, api) => [['중계 프로그램을 부르지 않음', !api.kakaoPolls], ['카톡 중계 안내 · 알림 없음', log.count(TG, /📲|카카오톡\(엄마\)/) === 0],
+      ['텔레그램 답장 번호만 넣음', log.count('번호칸', /^6자리/) === 1 && log.at('번호칸', /^6자리/) > log.at('답장')], done(log)],
+  },
+  {
+    name: 'kakao-missing', title: '카톡 중계 프로그램이 등록되지 않았으면 텔레그램으로 한 번 알리고, 텔레그램 답장으로 완료', seconds: 90, seed: kakaoSeed(), on: answer(8),
+    patches: [['background.js', 'let relayCall = nativeCall;', "let relayCall = async () => { throw new Error('Specified native messaging host not found.'); };"]],
+    check: (log) => [['한 번만 알림', log.count(TG, /⚠️ 카톡 중계: 카톡 중계 프로그램이 등록되지 않았습니다/) === 1], done(log)],
+  },
+  {
+    name: 'kakao-two', title: '카톡 중계 · 같은 사람이 두 사이트에서 기다림: 표시 없는 카톡 번호는 넣지 않고 물음, 둘 다 기다릴 때 「반다비」가 든 글은 반다비에',
+    urls: [SITE_URL, BANDABI_URL], seat: ['B104|0930 연수', BANDABI_SEAT], openAt: 20, seconds: 150, patches: [KAKAO], seed: bandabiSeed(kakaoSeed()),
+    on(api, e) {
+      if (e.kind !== TG) return;
+      const asks = api.asks || (api.asks = {});
+      if (ASK.test(e.text)) asks[/^\[반다비\]/.test(e.text) ? 'bandabi' : 'oceanside'] = api.msgId;
+      if (asks.bandabi && asks.oceanside && !api.kk) { api.kk = true; setTimeout(() => api.kakao(MOM, api.otpOf.oceanside), 2000); }
+      if (/어느 신청에 넣을지 몰라/.test(e.text) && !api.kk2) { api.kk2 = true; setTimeout(() => api.kakao(MOM, `반다비 인증번호 ${api.otpOf.bandabi}`), 1000); }   // 오션은 아직 기다림
+      if (/^\[반다비\] ✅/.test(e.text)) setTimeout(() => api.say(api.otpOf.oceanside, undefined, asks.oceanside), 1000);   // 그 뒤 운영자가 오션 물음에 「답장」으로
+      if (DONE.test(e.text) && api.log.count(TG, DONE) >= 2) api.finish();
+    },
+    check: (log) => [['두 곳 다 입장', log.count('입장', /^A150 B104 /) === 1 && log.count('입장', /^A126 B102 /) === 1],
+      ['표시 없는 카톡 번호는 넣지 않고 물음', log.count(TG, /어느 신청에 넣을지 몰라 넣지 않았습니다/) === 1],
+      ['오션이 기다리는 동안 「반다비」가 든 카톡 번호는 반다비에', log.count(TG, /^\[반다비\] 카카오톡\(엄마\)으로 온 번호를 넣습니다/) === 1 && log.at(TG, /^\[반다비\] 카카오톡/) < log.at(TG, /^\[오션\] ✅/)],
+      ['다른 신청의 번호를 넣지 않음', log.count(TG, /맞지 않습니다/) === 0], ['신청 완료 2번', log.count(TG, DONE) === 2]],
+  },
+];
+
+export default [...speed, ...otp, ...stopping, ...failing, ...order, ...trouble, ...watch, ...telegram, ...sites, ...sameSite, ...kakao];

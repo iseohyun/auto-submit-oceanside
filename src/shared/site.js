@@ -271,5 +271,8 @@ var OS = globalThis.OS || (globalThis.OS = {});
   /** 신청을 기다리는 줄인가(체크를 푼 줄 · 끝난 줄은 아님) */
   OS.isWaiting = (w) => w.status === 'pending' && w.enabled !== false;
 
+  /** 카톡 중계에서 이 신청인이 보낸 글로 볼 카톡 이름들. 「카톡 이름」(쉼표로 여럿)이 없으면 성명 */
+  OS.kakaoNames = (a) => (a ? String(a.kakao || a.name || '').split(',').map((n) => n.trim()).filter(Boolean) : []);
+
   OS.uid = () => Math.random().toString(36).slice(2, 10);
 })(OS);

@@ -143,6 +143,7 @@ label.check { display: inline-flex; align-items: center; gap: 4px; }
 .people { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; background: var(--bg); }
 .people li button { margin-left: auto; }
+.people input.kakao { width: 170px; padding: 3px 6px; font-size: 13px; }   /* 카톡 중계에서 볼 이름 */
 
 /* 수강신청 목록: 끌어서 순서 바꾸기 */
 #wishes li { cursor: grab; }
@@ -157,7 +158,8 @@ label.check { display: inline-flex; align-items: center; gap: 4px; }
 .guide ol { margin: 6px 0; padding-left: 20px; }
 .guide li { margin-bottom: 4px; }
 .guide code { font-size: 12px; background: #e6ebf3; padding: 0 4px; border-radius: 4px; }
-#tgHelp.on { background: var(--primary); color: #fff; border-color: var(--primary); }
+#tgHelp.on, #kkHelp.on { background: var(--primary); color: #fff; border-color: var(--primary); }
+.guide code.cmd { user-select: all; word-break: break-all; }   /* 카톡 중계 등록 명령: 한 번 누르면 통째로 골라진다 */
 .chats { margin: 8px 0 0; font-size: 13px; }
 .chats:empty { margin: 0; }
 @keyframes guide-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }

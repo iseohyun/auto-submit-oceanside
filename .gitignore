@@ -1,3 +1,5 @@
 node_modules/
 *.zip
 .claude/
+relay/host.cmd
+relay/kakao_relay.json

@@ -14,6 +14,7 @@ var OS = globalThis.OS || (globalThis.OS = {});
     origin: TFUN,
     base: `${TFUN}/sale/siteDetail/${o.company}`,
     url: `${TFUN}/sale/siteDetail/${o.company}?indivimall=${o.path}`,
+    codeFrom: '티펀코리아(tifun)',   // 인증번호 카카오톡을 보내는 곳(당사자 안내문에 씀)
     ...o,
   });
 

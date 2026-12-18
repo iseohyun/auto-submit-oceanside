@@ -13,6 +13,8 @@ const PROJECT = process.env.PROJECT || path.resolve(HERE, '..', '..');
 const SITE_DIR = path.join(HERE, 'site');
 export const SITE = 'https://reserv.tfunkorea.co.kr';
 export const SITE_URL = `${SITE}/sale/siteDetail/OCEANSIDE?indivimall=oceanside`;
+/** 카톡 중계 프로그램(크롬 네이티브 메시징) 대신 모의 서버의 /__kakao 를 부르게 하는 사본(api.kakao 로 넣은 글을 준다) */
+export const KAKAO = ['background.js', 'let relayCall = nativeCall;', `let relayCall = async (msg) => (await fetch('${SITE}/__kakao', { method: 'POST', body: JSON.stringify(msg) })).json();`];
 export const BANDABI_URL = `${SITE}/sale/siteDetail/BANDABI?indivimall=bandabi`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -223,14 +225,27 @@ async function startServer(sc, api) {
       }
       const bad = sc.tgFail && sc.tgFail(api.tgSent = (api.tgSent || 0) + 1, b.text);
       if (bad) { ev('전송실패', `${bad} ${b.text}`); if (bad === 'cut') res.destroy(); else json({ ok: false, error_code: Number(bad), description: bad === '403' ? 'Forbidden: bot was blocked by the user' : 'Internal' }, Number(bad)); return; }
+      // 글 모양(entities): 실제 텔레그램처럼 글 밖을 가리키면 거절하고, 고정폭(누르면 복사) 부분은 「복사」로 남긴다
+      const ents = b.entities || [];
+      if (ents.some((x) => !(x.offset >= 0 && x.length > 0 && x.offset + x.length <= String(b.text).length))) { ev('전송실패', `400 ${b.text}`); json({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" }, 400); return; }
       const id = api.msgId = (api.msgId || 0) + 1;   // 시험은 이 글의 일(on)에서 api.msgId 로 이 메시지에 답장할 수 있다
       ev('텔레그램', b.text);
+      ents.filter((x) => x.type === 'pre' || x.type === 'code').forEach((x) => ev('복사', b.text.slice(x.offset, x.offset + x.length)));
       json({ ok: true, result: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(b.chat_id) || 1 }, text: b.text } });
       return;
     }
     if (url === '/__ev') { const e = JSON.parse(data); ev(e.kind, e.text); json({}); return; }
     if (url === '/__cmd') { const c = /[?&]booking=1/.test(req.url) ? api.cmd : ''; if (c) api.cmd = ''; send(200, 'text/plain', c); return; }
     if (url === '/__blank') { html('<title>다른 탭</title>'); return; }
+    if (url === '/__kakao') {   // 카톡 중계 프로그램(relay/host.mjs) 대신: 시나리오가 api.kakao 로 넣은 글을 같은 규칙(이름 · since)으로 준다
+      const b = JSON.parse(data || '{}');
+      if (b.type === 'ping') { json({ id: b.id, ok: true, version: 1, lastAt: Date.now() - 60000 }); return; }
+      if (b.type !== 'codes') { json({ id: b.id, ok: false, error: '모르는 부탁' }); return; }
+      api.kakaoPolls = (api.kakaoPolls || 0) + 1;
+      const names = b.names || [];
+      json({ id: b.id, ok: true, messages: api.kakaoMsgs.filter((m) => names.includes(m.sender) && (m.exact ? m.at >= b.since : m.at + 60000 > b.since)) });
+      return;
+    }
     const pageOf = url.match(/^\/sale\/siteDetail\/([A-Z0-9]+)$/);
     if (pageOf && SITES[pageOf[1]] && pageOf[1] !== 'OCEANSIDE') {   // 반다비 화면(오션사이드처럼 늦게 · 오류로 주는 시험은 없다)
       const k = api.bloads = (api.bloads || 0) + 1;
@@ -311,7 +326,7 @@ const removeDir = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true
  */
 export async function run(sc, { echo = false } = {}) {
   const log = new Log();
-  const api = sc.api = { t0: Date.now(), log, updates: [], waiters: [], cmd: '', otp: '', otpOf: {}, otpBy: {}, over: false, seen: {} };
+  const api = sc.api = { t0: Date.now(), log, updates: [], waiters: [], cmd: '', otp: '', otpOf: {}, otpBy: {}, over: false, seen: {}, kakaoMsgs: [] };
   api.ev = (kind, text) => {
     const e = { at: (Date.now() - api.t0) / 1000, kind, text: String(text ?? '') };
     log.events.push(e);
@@ -324,6 +339,14 @@ export async function run(sc, { echo = false } = {}) {
     api.waiters.splice(0).forEach((answer) => answer());
   };
   api.finish = (ms = 1000) => setTimeout(() => { api.over = true; }, ms);
+  /** 신청인이 운영자 카톡으로 보낸 글(myLore 가 모은 것). 카톡 중계 모의(/__kakao)가 준다. ago: 몇 초 전에 보냈나,
+   *  source: 'kakaotalk' 이면 대화 원문(시각은 분까지 — 같은 글이 알림 사본 뒤에 원문으로 다시 들어오는 것) */
+  api.kakao = (sender, text, { ago = 0, source = 'notification' } = {}) => {
+    const t = Date.now() - ago * 1000;
+    const exact = source === 'notification';
+    api.ev('카톡', `${sender}: ${text}${exact ? '' : ' (원문)'}`);
+    api.kakaoMsgs.push({ key: `${source}:${api.kakaoMsgs.length + 1}`, sender, text, exact, at: exact ? t : t - (t % 60000) });
+  };
 
   const server = await startServer(sc, api);
   const { port } = server.address();

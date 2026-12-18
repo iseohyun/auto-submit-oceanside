@@ -117,7 +117,7 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
   OSU.siteInfo = () => OS.SITES[OSU.site];
 
   // ── 저장된 값 ─────────────────────────────────────────────
-  const SHARED = ['settings', 'applicants', 'tgError', 'bookings'];   // bookings: 서비스 워커가 적는 신청 탭(모든 사이트)
+  const SHARED = ['settings', 'applicants', 'tgError', 'relayError', 'bookings'];   // bookings: 서비스 워커가 적는 신청 탭(모든 사이트)
   const PER_SITE = ['settings', 'wishes', 'catalog', 'latest', 'status', 'progress', 'stall', 'watching'];
   const KEYS = [...SHARED, ...OS.SITE_KEYS.flatMap((site) => PER_SITE.map((n) => OS.k(site, n)))];
   const SESSION = ['otpWaits'];   // 서비스 워커가 적는 답장 대기(모든 사이트, 브라우저를 끄면 사라짐)
@@ -142,6 +142,7 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
     Object.assign(state, {
       settings: { ...raw.settings, ...mine('settings') },
       tgError: raw.tgError,
+      relayError: raw.relayError,
       catalog: mine('catalog') || null,
       latest: mine('latest'),
       status: mine('status') || {},

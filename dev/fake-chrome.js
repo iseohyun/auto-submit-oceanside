@@ -28,13 +28,13 @@
   const span = (from, to) => Object.fromEntries(products.map((p) => [`${adult.name}|${p.name}`, [now - from, now - to]]));
   // 저장 꼴: 함께 쓰는 것(settings · applicants)과 사이트마다의 것(「oceanside.이름」). 반다비는 감시를 꺼 둔 것으로
   const data = {
-    settings: { intervalSec: 5, telegram: { token: 'TEST', chatId: '1' } },
+    settings: { intervalSec: 5, telegram: { token: 'TEST', chatId: '1' }, kakao: { on: true } },
     'oceanside.settings': { monitoring: true },
     'bandabi.settings': { monitoring: false },
     'oceanside.status': { lastPoll: now - 3000, polls: 11151 },
     'oceanside.progress': { t: now - 3000, text: '감시 중 · 오후 3:12:05 · 강습 표 31줄 확인 · 기다리는 줄 2개' },
     'oceanside.catalog': { at: now - 3 * HOUR, groups, group: adult, products, byGroup: { [child.code]: { products: products.slice(0, 3), at: now - 5 * HOUR } } },
-    applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000' }, { id: 'a2', name: '김영희', phone: '01011112222' }],
+    applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000', kakao: '엄마' }, { id: 'a2', name: '김영희', phone: '01011112222' }],
     'oceanside.wishes': [
       wish('w1', 'a1', adult, 'B103', '0630 고급'),
       wish('w2', 'a2', child, 'B101', '1830 초급'),
@@ -87,7 +87,7 @@
       },
       onChanged: { addListener: (f) => listeners.push(f) },
     },
-    runtime: { getManifest: () => ({ version: '미리보기' }), sendMessage: async (m) => { if (m.type === 'clearRecords') await OSDB.clear(m.site); return { ok: true, chats: [{ id: 11, name: '홍길동' }, { id: 22, name: '김영희' }] }; } },
+    runtime: { id: 'abcdefghijklmnopabcdefghijklmnop', getManifest: () => ({ version: '미리보기' }), sendMessage: async (m) => { if (m.type === 'clearRecords') await OSDB.clear(m.site); return { ok: true, chats: [{ id: 11, name: '홍길동' }, { id: 22, name: '김영희' }], lastAt: Date.now() - 3 * 60 * 1000 }; } },
     tabs: { query: async () => [], create() {}, update: async () => {}, sendMessage: async () => null },
     windows: { update: async () => {} },
   };

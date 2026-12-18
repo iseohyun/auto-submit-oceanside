@@ -19,13 +19,16 @@
   };
 
   // ── 신청인 ────────────────────────────────────────────────
+  // 카톡 이름: 카톡 중계가 이 신청인이 보낸 인증번호로 볼 이름(운영자 카톡에 보이는 이름, 쉼표로 여럿). 비우면 성명으로 본다
+  const kakaoOf = (text) => String(text || '').split(',').map((n) => n.trim()).filter(Boolean).join(', ');
   $('addApplicant').onsubmit = (e) => {
     e.preventDefault();
     const phone = $('newPhone').value.replace(/\D/g, '');
     if (!/^01\d{8,9}$/.test(phone)) { alert('휴대폰 번호를 숫자로 확인해 주세요.'); return; }
-    const a = { id: OS.uid(), name: $('newName').value.replace(/\s/g, ''), phone };
+    const a = { id: OS.uid(), name: $('newName').value.replace(/\s/g, ''), phone, kakao: kakaoOf($('newKakao').value) };
     $('newName').value = '';
     $('newPhone').value = '';
+    $('newKakao').value = '';
     OSU.saved(OSS.update('applicants', ({ applicants = [] }) => ({ applicants: [...applicants, a] })));
   };
 
@@ -33,9 +36,18 @@
     paint($('applicants'), state.applicants.map((a) => `
       <li>
         <strong>${esc(a.name)}</strong><span class="muted">${esc(a.phone)}</span>
+        <input class="kakao" data-kakao="${a.id}" data-f="kakao:${a.id}" value="${esc(a.kakao || '')}" placeholder="카톡 이름(비우면 성명)"
+          title="카톡 중계: 운영자 카톡에 보이는 이 사람 이름(여럿이면 쉼표로). 바꾸면 바로 저장합니다">
         ${iconBtn('trash', '삭제', `data-app="${a.id}" data-f="app:${a.id}"`)}
       </li>`).join('') || '<li class="muted">신청인이 없습니다.</li>', force);
   }
+
+  $('applicants').addEventListener('change', (e) => {
+    const el = e.target.closest('input[data-kakao]');
+    if (!el) return;
+    const kakao = kakaoOf(el.value);
+    OSU.saved(OSS.update('applicants', ({ applicants = [] }) => ({ applicants: applicants.map((a) => (a.id === el.dataset.kakao ? { ...a, kakao } : a)) })));
+  });
 
   $('applicants').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-app]');

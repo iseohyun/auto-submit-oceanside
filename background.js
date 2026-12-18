@@ -8,17 +8,20 @@
  *    신청 확인(신청 직전 확인 요청의 Y/N). 표를 이어서 받은 구간도 함께 남긴다(보지 않은 시간을 그래프에서 비우려고).
  *  - 텔레그램: 알림을 보내고(앞에 [오션] · [반다비], 못 보내면 대시보드에 까닭), 인증번호 답장을 기다려 사이트 탭에 넘긴다.
  *    크롬이 워커를 껐다 켜도 이어서 듣는다.
+ *  - 카톡 중계(켰을 때): 신청인이 운영자 카톡으로 보낸 인증번호를 이 컴퓨터의 중계 프로그램(relay/host.mjs, 크롬 네이티브 메시징)에
+ *    물어 받아, 텔레그램 답장과 같은 길로 사이트 탭에 넘긴다. 중계 프로그램은 myLore 자료를 읽기만 한다.
  *  - 사이트 탭의 부탁을 받아 수강신청 목록 · 서랍 상태를 고친다(store.js). 어느 사이트인지는 보낸 탭의 주소로 안다.
  *  - 확장 아이콘: 대시보드에서 마지막으로 고른 사이트의 예약 탭을 열고(없으면 새로) 왼쪽 서랍에 대시보드를 연다.
  *  - 켜질 때 예전 저장(사이트가 하나뿐이던 때)을 오션사이드 자리로 옮긴다(OSS.migrate). 다른 일은 그 뒤에 한다.
- * 저장(chrome.storage.local) — 함께 쓰는 것: settings(간격 · 답장 대기 · 텔레그램 · 고른 사이트 …), drawer, applicants, tgError(텔레그램으로 보내거나 듣지 못한 까닭),
+ * 저장(chrome.storage.local) — 함께 쓰는 것: settings(간격 · 답장 대기 · 텔레그램 · 카톡 중계 · 고른 사이트 …), drawer, applicants(카톡 이름 포함), tgError(텔레그램으로 보내거나 듣지 못한 까닭),
+ *   relayError(카톡 중계 프로그램에 묻지 못한 까닭),
  *   bookings(자리를 잡고 답장을 기다리는 신청 탭들. 확장을 새로 읽어도 남게 여기 둔다)
  *   사이트마다(OS.k(사이트, 이름)): settings(감시 켜기 · 볼 줄), catalog, wishes, progress(사이트 탭이 남기는 진행 글),
  *   status(맡은 탭 · 마지막 확인 · 횟수 · 마지막 오류), latest(모집|상품|강습명마다 마지막 값), lastSeen(마지막으로 기록한 값),
  *   watching(지금 이어지는 감시 구간), stall(감시가 멈춘 까닭)
  * 저장(chrome.storage.session, 브라우저를 끄거나 확장을 새로 읽으면 사라짐): otpWaits(답장을 기다리는 신청들), tgOffset(답장을 어디까지 읽었는가),
  *   openedTabs(감시를 넘겨받으려고 확장이 연 탭),
- *   tgSentBy(신청 탭을 대신해 보낸 메시지 id → 탭, 답장을 어느 신청에 줄지 가르는 데 씀),
+ *   tgSentBy(신청 탭을 대신해 보낸 메시지 id → 탭, 답장을 어느 신청에 줄지 가르는 데 씀), relaySeen(카톡 중계로 이미 가른 글),
  *   사이트마다 misses(감시가 돌지 않은 것을 이어서 본 횟수)
  */
 importScripts('src/shared/sites.js', 'src/shared/site.js', 'src/shared/store.js', 'src/shared/db.js');
@@ -106,7 +109,7 @@ async function patchStatus(site, patch) {
 // 그 탭이 닫히거나 새로 읽히거나(hello) 다시 감시를 맡거나(isRunner), 워커가 켜질 때 그 탭이 없거나 브라우저를 새로 켜면 지운다
 const bookings = new Map();   // 탭 → { tabId, site, wishId, who: 신청인, label, place: 모집|상품분류|강습명, at }
 const opened = new Set();     // 확장이 연 사이트 탭(쉬게 되면 닫아도 되는 것). storage.session
-const closing = new Set();    // 결과를 보여 주고 닫을 탭
+const closing = new Set();    // 결과를 보여 주고 닫을 탭(그동안은 감시하지 않으므로 감시를 넘길 탭으로 고르지 않는다)
 const saveTabs = () => Promise.all([local.set({ bookings: [...bookings.values()] }), session.set({ openedTabs: [...opened] })]);
 /** 워커가 켜질 때: 지금 열려 있는 사이트 탭의 신청만 되살린다(브라우저를 다시 켜면 탭 번호가 바뀐다) */
 const tabsReady = Promise.all([local.get('bookings'), session.get('openedTabs')]).then(async ([l, s]) => {
@@ -129,7 +132,8 @@ async function entered(site, tab, { wishId, who, label, place }) {
     if (status.runnerTab === tab.id) await patchStatus(site, { runnerTab: null });
   });
   const tabs = await siteTabs(site);
-  const spare = tabs.filter((t) => t.id !== tab.id && !bookings.has(t.id) && !asleep(t));
+  // 결과를 보여 주고 닫힐 탭(closing)은 빼고 고른다. 깨워도 감시하지 않아 그동안 감시가 비고, 다른 감시 탭이 없어 닫히지도 않고 남는다
+  const spare = tabs.filter((t) => t.id !== tab.id && !bookings.has(t.id) && !closing.has(t.id) && !asleep(t));
   const woke = await Promise.all(spare.map((t) => askTab(t.id, { type: 'wake' })));
   if (woke.some(Boolean)) return;
   if (tabs.filter((t) => opened.has(t.id)).length > OS.BOOK_MAX) return;   // 잘못돼도 탭이 끝없이 늘지 않게
@@ -430,21 +434,23 @@ async function noteTg(what, why) {
 }
 
 /** 알림을 순서대로 보낸다. 잠깐 끊긴 것이면 두 번 더 해 본다. 보냈으면 텔레그램의 메시지({ message_id, date … }), 못 보냈으면 null.
- *  from: 신청({ tabId, job })을 대신해 보낸 것이면 — 그 메시지에 단 답장을 그 신청에 준다 */
+ *  msg: 글, 또는 { text, entities }(withCopy). from: 신청({ tabId, job })을 대신해 보낸 것이면 — 그 메시지에 단 답장을 그 신청에 준다 */
 let sending = Promise.resolve();
-const tgPost = (text, from) => (sending = sending.then(() => sendOne(text, from)).catch(() => null));
+const tgPost = (msg, from) => (sending = sending.then(() => sendOne(msg, from)).catch(() => null));
 /** 보냈으면 true */
-const tgSend = async (text, from) => !!(await tgPost(text, from));
-async function sendOne(text, from) {
+const tgSend = async (msg, from) => !!(await tgPost(msg, from));
+async function sendOne(msg, from) {
   const tg = await telegramConf();
   if (!tg) return null;
+  let body = typeof msg === 'string' ? { text: msg } : msg;
   for (let k = 0; ; k++) {
     try {
-      const sent = (await tgCall(tg.token, 'sendMessage', { chat_id: tg.chatId, text })) || {};
+      const sent = (await tgCall(tg.token, 'sendMessage', { chat_id: tg.chatId, ...body })) || {};
       await noteTg('보내기', null);
       if (from && from.tabId && sent.message_id) await rememberSent(sent.message_id, from);
       return sent;
     } catch (e) {
+      if (e.code === 400 && body.entities) { body = { text: body.text }; continue; }   // 복사 상자를 받지 않으면 글만이라도 보낸다
       const refused = e.code >= 400 && e.code < 500 && e.code !== 429;   // 토큰 · 대화 ID 가 틀렸거나 봇을 막음: 다시 해도 같다
       if (refused || k === 2) { await noteTg('보내기', e.message); return null; }
       await sleep(e.after ? Math.min(e.after, 20) * 1000 : [2000, 5000][k]);
@@ -483,20 +489,31 @@ async function rememberSent(id, from) {
   await session.set({ tgSentBy: [...sentBy] });
 }
 
+/** 글 끝에 당사자 안내문을 고정폭 상자로 붙인다(텔레그램에서 누르면 그 글만 복사된다).
+ *  텔레그램은 위치를 UTF-16 단위로 세는데, JS 문자열 길이도 같은 단위다 */
+function withCopy(text, copy) {
+  if (!copy) return text;
+  const full = `${text}\n\n👇 당사자에게 보낼 안내문(누르면 복사됩니다)\n${copy}`;
+  return { text: full, entities: [{ type: 'pre', offset: full.length - copy.length, length: copy.length }] };
+}
+
 /** 텔레그램에 묻고 답장을 듣는다(이미 듣고 있으면 그 바퀴가 이 신청 것도 가른다).
- *  text: 물을 글, ttl: 기다리는 시간(ms), keep: 같은 신청의 두 번째 물음부터 — 앞 물음 뒤에 온 답장도 이 신청 것으로 본다 */
-async function askOtp(tabId, site, { text, ttl, keep, label = '', job = null }) {
+ *  text: 물을 글, copy: 끝에 붙일 당사자 안내문, ttl: 기다리는 시간(ms), keep: 같은 신청의 두 번째 물음부터 — 앞 물음 뒤에 온 답장도 이 신청 것으로 본다,
+ *  app: 신청인 id, sentAt: 인증 창이 열려 있으면 그 번호를 받은 때(카톡 중계는 이 뒤에 그 신청인이 보낸 번호만 넣는다, 0이면 넣지 않음) */
+async function askOtp(tabId, site, { text, copy = '', ttl, keep, label = '', job = null, app = null, sentAt = 0 }) {
   const tg = await telegramConf();
   if (!tg) return;
   const prev = keep ? waits.get(tabId) : null;
   const wait = {
-    tabId, site, job, label, who: label.split(' · ')[0], until: Date.now() + ttl,
+    tabId, site, job, app, label, who: label.split(' · ')[0], until: Date.now() + ttl,
     after: prev ? prev.after : 0, busy: false, held: prev ? prev.held : [],
+    since: sentAt || 0, tried: prev && sentAt && prev.since === sentAt ? prev.tried : [],   // tried: 이 인증 창에 넣어 본 번호
   };
   waits.set(tabId, wait);
   if (!listener) await skipOld(tg);   // 아무도 듣지 않던 동안 쌓인 것(지난 신청의 답장)은 읽지 않는다
   const many = waits.size > 1 ? `\n※ 지금 인증번호를 기다리는 신청이 ${waits.size}개입니다. 이 메시지를 길게 눌러 「답장」으로 보내 주세요.` : '';
-  const sent = text ? await tgPost(`${OS.tagOf(site)}${text}${many}`, { tabId, job }) : null;
+  const kakao = text && sentAt ? await relayLine(app) : '';
+  const sent = text ? await tgPost(withCopy(`${OS.tagOf(site)}${text}${kakao}${many}`, copy), { tabId, job }) : null;
   if (waits.get(tabId) !== wait) return;   // 묻는 사이에 새로 물었거나 끝났다
   if (!wait.after && sent && sent.date) wait.after = sent.date;
   await saveWaits();
@@ -504,6 +521,7 @@ async function askOtp(tabId, site, { text, ttl, keep, label = '', job = null }) 
   const next = wait.held.shift();   // 앞 답장을 쓰는 동안 온 답장
   if (next) await hand(wait, next);
   listen();
+  relayWatch();
 }
 
 /** 쌓여 있던 것을 건너뛴다. 듣는 바퀴가 없을 때만 부른다(듣는 중에 부르면 텔레그램이 듣던 것을 끊는다) */
@@ -602,12 +620,13 @@ async function route(m) {
       if (!target) { if (asked.length > 1) await which(asked); return; }
     }
   }
+  if (code && !target.tried.includes(code)) target.tried.push(code);   // 같은 번호가 카톡 중계로 또 오면 넣지 않게
   if (target.busy) { target.held.push({ cmd, code }); await saveWaits(); return; }   // 앞 답장을 쓰는 중 — 다시 물으면 넘긴다
   await hand(target, { cmd, code });
 }
 
-/** 답장을 그 신청의 탭에 넘기고 어떻게 됐는지 알린다 */
-async function hand(wait, { cmd, code }) {
+/** 답장을 그 신청의 탭에 넘기고 어떻게 됐는지 알린다. from: 카톡 중계로 온 번호면 보낸 사람(카톡 이름) */
+async function hand(wait, { cmd, code, from }) {
   wait.busy = true;
   await saveWaits();
   const tag = OS.tagOf(wait.site);
@@ -615,16 +634,185 @@ async function hand(wait, { cmd, code }) {
   const res = await askTab(wait.tabId, cmd ? { type: 'otpCmd', cmd } : { type: 'otp', code });
   if (!res || res.state === 'idle') await endOtp(wait.tabId);
   if (!res) await tgSend(`${tag}예약 사이트 탭이 응답하지 않습니다. 컴퓨터에서 그 탭을 확인해 주세요.`);
-  else if (res.state === 'idle') await tgSend(`${tag}지금은 답장을 기다리는 신청이 없습니다.`);
-  else if (res.state === 'ok' && !cmd) await tgSend(`${tag}받았습니다. 입력합니다.${waits.size > 1 ? `\n${wait.label}` : ''}`, wait);
+  else if (res.state === 'idle') { if (!from) await tgSend(`${tag}지금은 답장을 기다리는 신청이 없습니다.`); }
+  else if (res.state === 'ok' && !cmd) await tgSend(`${tag}${from ? `카카오톡(${from})으로 온 번호를 넣습니다.` : '받았습니다. 입력합니다.'}${waits.size > 1 ? `\n${wait.label}` : ''}`, wait);
+  else if (res.state === 'closed' && from) await tgSend(`${tag}카카오톡(${from})으로 온 번호는 인증 창이 닫혀 있어 넣지 못했습니다: ${code}`, wait);
+}
+
+// ── 카톡 중계 ──────────────────────────────────────────────
+// 신청인이 운영자 카톡으로 보낸 인증번호를 이 컴퓨터의 카톡 중계 프로그램(relay/host.mjs)이 myLore 자료에서 찾아 준다.
+// 크롬 네이티브 메시징으로 띄우고, 인증 창이 열린 신청(since)이 있는 동안만 3초마다 묻는다(myLore 에는 아무것도 시키지 않는다).
+// 찾은 번호는 텔레그램 답장과 같은 길(hand)로 넘긴다. 텔레그램 답장도 그대로 받는다(먼저 온 것을 쓴다).
+//   - 그 신청인의 카톡 이름(없으면 성명)으로 온 글, 그 인증 창의 번호를 받은 뒤에 보낸 글만(휴대폰 · 컴퓨터 시계 차이 5초까지)
+//   - 같은 사람이 여러 신청에 맞으면 글에 든 사이트 이름(오션 · 반다비)으로 가르고, 그래도 모르면 넣지 않고 텔레그램으로 묻는다
+//   - 그 인증 창에 이미 넣어 본 번호는 다시 넣지 않는다(myLore 가 알림 사본을 대화 원문으로 바꿔 같은 글이 다시 보일 때 등)
+// 중계 프로그램이 없거나 답하지 않으면 텔레그램으로 한 번 알리고(대시보드에도 까닭), 텔레그램 답장만으로 이어 간다.
+const RELAY_HOST = 'com.swimhelper.kakao_relay';
+const RELAY_EVERY = 3000;     // 묻는 간격(ms)
+const RELAY_SLACK = 5000;     // 휴대폰과 컴퓨터 시계가 이만큼 달라도 받는다(ms)
+const RELAY_WAIT = 10000;     // 중계 프로그램의 답을 기다리는 시간(ms)
+const SEEN_KEEP = 300;        // 가른 글을 이만큼 기억한다
+const relaySeen = new Set();  // 이미 가른 글(출처:id)
+let relayer = null;           // 묻는 바퀴(하나만)
+let relayWarned = false;      // 이어지는 실패를 텔레그램으로 알렸는가
+
+/** 중계 프로그램과 잇는 길(하나). 이어져 있는 동안은 크롬이 서비스 워커를 끄지 않는다 */
+let native = null;
+function nativeCall(msg) {
+  return new Promise((resolve, reject) => {
+    if (!native) {
+      const link = { port: chrome.runtime.connectNative(RELAY_HOST), calls: new Map(), next: 0 };
+      link.port.onMessage.addListener((res) => { const done = link.calls.get(res && res.id); if (done) done(res); });
+      link.port.onDisconnect.addListener(() => {
+        if (native === link) native = null;
+        const why = (chrome.runtime.lastError && chrome.runtime.lastError.message) || '카톡 중계 프로그램이 끝났습니다';
+        [...link.calls.values()].forEach((done) => done(null, why));
+      });
+      native = link;
+    }
+    const link = native;
+    const id = ++link.next;
+    const timer = setTimeout(() => { const done = link.calls.get(id); if (done) done(null, '카톡 중계 프로그램이 답하지 않음'); }, RELAY_WAIT);
+    link.calls.set(id, (res, why) => {
+      clearTimeout(timer);
+      link.calls.delete(id);
+      if (res) resolve(res); else reject(new Error(why));
+    });
+    link.port.postMessage({ ...msg, id });
+  });
+}
+function nativeClose() {
+  if (!native) return;
+  const link = native;
+  native = null;
+  link.port.disconnect();   // 내가 끊으면 onDisconnect 가 오지 않으므로 기다리던 것을 여기서 끝낸다
+  [...link.calls.values()].forEach((done) => done(null, '끊음'));
+}
+let relayCall = nativeCall;   // 시험(dev/test)은 이 줄을 모의 서버로 바꾼다
+
+/** 크롬의 네이티브 메시징 오류를 알아듣기 쉬운 말로 */
+function relayWhy(message) {
+  const m = String(message || '');
+  if (/not found/i.test(m)) return '카톡 중계 프로그램이 등록되지 않았습니다(relay/install.mjs 로 등록)';
+  if (/forbidden/i.test(m)) return '이 확장은 카톡 중계 프로그램을 부를 수 없습니다(이 확장 ID 로 다시 등록)';
+  if (/exited/i.test(m)) return '카톡 중계 프로그램이 바로 끝났습니다(Node 22.13 이상인지, 폴더를 옮기지 않았는지 확인)';
+  if (/communicating/i.test(m)) return '카톡 중계 프로그램과 주고받지 못했습니다';
+  if (/connectNative/.test(m)) return '확장을 아직 새로 읽지 않았습니다(chrome://extensions 의 ↻)';
+  return m || '알 수 없는 오류';
+}
+
+/** 카톡 중계를 켰으면 신청인들, 껐으면 null */
+async function relayConf() {
+  const { settings = {}, applicants = [] } = await local.get(['settings', 'applicants']);
+  return settings.kakao && settings.kakao.on ? { applicants } : null;
+}
+
+/** 카톡 중계로 받을 기다림들: 인증 창이 열려 있는(since) 신청과 그 신청인의 카톡 이름 */
+async function relayWaits() {
+  const conf = await relayConf();
+  if (!conf) return [];
+  return [...waits.values()].filter((w) => w.since)
+    .map((w) => ({ w, names: OS.kakaoNames(conf.applicants.find((a) => a.id === w.app)) })).filter((x) => x.names.length);
+}
+
+/** 🔐 메시지에 붙일 줄: 카톡 중계가 누구의 카톡을 보는지 */
+async function relayLine(app) {
+  const conf = await relayConf();
+  const names = conf ? OS.kakaoNames(conf.applicants.find((a) => a.id === app)) : [];
+  return names.length ? `\n📲 카톡 중계: 「${names.join('」 · 「')}」에게서 카톡으로 온 번호는 저절로 넣습니다.` : '';
+}
+
+/** 묻지 못한 까닭을 남긴다(대시보드 「카톡 중계」에 보임). 되면 지운다 */
+async function noteRelay(why) {
+  const { relayError } = await local.get('relayError');
+  if (why) { if (!relayError || relayError.why !== why) await local.set({ relayError: { t: Date.now(), why } }); }
+  else if (relayError) await local.set({ relayError: null });
+}
+
+function relayWatch() {
+  if (relayer || !waits.size) return;
+  relayer = relayLoop().catch((e) => console.warn('[수강신청 도우미] 카톡 중계가 멈췄습니다', e)).finally(() => { relayer = null; nativeClose(); });
+}
+
+/** 인증 창이 열린 신청이 있는 동안 카톡으로 온 번호를 묻고, 오면 가른다. 쓸 기다림이 없어지면 끝난다(다시 물을 때 새로 시작) */
+async function relayLoop() {
+  for (let fails = 0; ;) {
+    const list = await relayWaits();
+    if (!list.length) return;
+    try {
+      const names = [...new Set(list.flatMap((x) => x.names))];
+      const since = Math.min(...list.map((x) => x.w.since)) - RELAY_SLACK;
+      const res = await relayCall({ type: 'codes', names, since });
+      if (!res || !res.ok) throw new Error((res && res.error) || '답이 없음');
+      fails = 0;
+      relayWarned = false;
+      await noteRelay(null);
+      for (const m of res.messages || []) await relayed(m);
+    } catch (e) {
+      fails++;
+      const why = relayWhy(e.message);
+      await noteRelay(why);
+      if (!relayWarned) {
+        relayWarned = true;
+        await tgSend(`⚠️ 카톡 중계: ${why}\n카톡으로 받은 번호는 텔레그램으로 답장해 주세요.`);
+      }
+    }
+    await sleep(fails ? Math.min(30000, RELAY_EVERY * 2 ** fails) : RELAY_EVERY);
+  }
+}
+
+/** 카톡으로 온 글 하나({ key, sender, at, exact, text })를 맞는 신청에 넘긴다 */
+async function relayed(m) {
+  if (relaySeen.has(m.key)) return;
+  relaySeen.add(m.key);
+  while (relaySeen.size > SEEN_KEEP) relaySeen.delete(relaySeen.values().next().value);
+  await session.set({ relaySeen: [...relaySeen] });
+  const text = String(m.text || '');
+  const code = (text.match(CODE_RE) || [])[1];
+  if (!code) return;
+  const sentAt = m.exact ? m.at : m.at + 59999;   // 분까지만 적힌 글은 그 분이 끝날 때 보낸 것일 수도 있다
+  const fits = (await relayWaits()).filter(({ w, names }) => names.includes(m.sender) && sentAt >= w.since - RELAY_SLACK).map(({ w }) => w);
+  let target = fits.length === 1 ? fits[0] : null;
+  if (fits.length > 1) {   // 같은 사람이 여러 신청에서 기다림: 글에 든 사이트 이름으로 가른다
+    const named = fits.filter((w) => [OS.SITES[w.site].name, OS.SITES[w.site].tag].some((word) => text.includes(word)));
+    target = named.length === 1 ? named[0] : null;
+    if (!target) {
+      await tgSend(`❓ 카카오톡(${m.sender})으로 온 번호를 어느 신청에 넣을지 몰라 넣지 않았습니다: ${code}\n`
+        + '그 신청의 🔐 메시지를 길게 눌러 「답장」으로 이 번호를 보내 주세요.\n' + fits.map((w) => `· ${OS.tagOf(w.site)}${w.label}`).join('\n'));
+      return;
+    }
+  }
+  if (!target || target.tried.includes(code)) return;
+  target.tried.push(code);
+  if (target.busy) { target.held.push({ code, from: m.sender }); await saveWaits(); return; }   // 앞 번호를 쓰는 중 — 다시 물으면 넘긴다
+  await hand(target, { code, from: m.sender });
+}
+
+/** 대시보드 「연결 확인」: 중계 프로그램을 띄워 myLore 자료를 읽을 수 있는지 본다 */
+async function relayPing() {
+  try {
+    const res = await relayCall({ type: 'ping' });
+    if (!res || !res.ok) throw new Error((res && res.error) || '답이 없음');
+    await noteRelay(null);
+    relayWatch();   // 인증번호를 기다리는 도중에 켰으면 이제부터 묻는다(기다림이 없으면 아무것도 하지 않음)
+    return { ok: true, lastAt: res.lastAt || 0 };
+  } catch (e) {
+    const why = relayWhy(e.message);
+    await noteRelay(why);
+    return { ok: false, error: why };
+  } finally {
+    if (!relayer) nativeClose();
+  }
 }
 
 // 크롬이 워커를 껐다 다시 켰으면 기다리던 답장을 이어서 듣는다(그 사이에 온 답장도 텔레그램에 남아 있다)
-const otpReady = session.get(['otpWaits', 'tgOffset', 'tgSentBy']).then((got) => {
+const otpReady = session.get(['otpWaits', 'tgOffset', 'tgSentBy', 'relaySeen']).then((got) => {
   tgOffset = got.tgOffset || 0;
   (got.tgSentBy || []).forEach(([id, from]) => sentBy.set(id, from));
-  (got.otpWaits || []).filter((w) => w.until > Date.now()).forEach((w) => waits.set(w.tabId, { ...w, busy: false }));
+  (got.relaySeen || []).forEach((key) => relaySeen.add(key));
+  (got.otpWaits || []).filter((w) => w.until > Date.now()).forEach((w) => waits.set(w.tabId, { ...w, busy: false, tried: w.tried || [] }));
   listen();
+  relayWatch();
 });
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await otpReady;
@@ -653,12 +841,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     await migrated;
     await tabsReady;
     switch (msg.type) {
-      case 'hello': if (bookings.delete(tabId)) await saveTabs(); return { ok: true };   // 새로 읽힌 탭: 그 탭에서 하던 신청은 끝났다
+      case 'hello': closing.delete(tabId); if (bookings.delete(tabId)) await saveTabs(); return { ok: true };   // 새로 읽힌 탭: 그 탭에서 하던 신청은 끝났다
       case 'isRunner': return { runner: await serial(() => isRunner(need(), tabId)), others: othersOf(need(), tabId) };
       case 'entered': await entered(need(), sender.tab, msg); return { ok: true };
       case 'bookEnd': return bookEnd(need(), sender.tab, msg);
-      case 'closeTab':   // 신청을 마친, 확장이 연 탭만. 다른 탭이 감시하고 있을 때만
-        if (closing.delete(tabId) && !bookings.has(tabId) && await otherRunner(need(), tabId)) await chrome.tabs.remove(tabId).catch(() => {});
+      case 'closeTab':   // 신청을 마친, 확장이 연 탭만. 다른 탭이 감시하고 있을 때만. stay: 그 사이 사람이 쓰기 시작해 남긴다(닫힐 탭 목록에서만 뺀다)
+        if (closing.delete(tabId) && !msg.stay && !bookings.has(tabId) && await otherRunner(need(), tabId)) await chrome.tabs.remove(tabId).catch(() => {});
         return { ok: true };
       case 'reopen': await reopen(need(), tabId, msg.seat); return { ok: true };
       case 'snapshot': await serial(() => recordSnapshot(need(), msg.snap)); return { ok: true };
@@ -676,6 +864,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'cancelOtp': await otpReady; await endOtp(tabId); return { ok: true };
       case 'tgTest': return { ok: await tgSend('✅ 수강신청 도우미 시험 메시지입니다.') };
       case 'tgFindChat': return { ok: true, chats: await findChats(msg.token) };
+      case 'relayPing': return relayPing();
       default: return { ok: false, error: '모르는 요청' };
     }
   })().then(sendResponse, (e) => sendResponse({ ok: false, error: String(e.message || e) }));

@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { CATALOG, GROUPS, SITE_URL, wish } from './rig.mjs';
+import { CATALOG, GROUPS, KAKAO, SITE_URL, wish } from './rig.mjs';
 
 const TG = '텔레그램';
 const [ADULT, CHILD] = GROUPS;
@@ -206,6 +206,26 @@ export default [
       s.back = await text(page, '#tgStatus');
     },
     check: (log, { seen: s }) => [['대화 둘을 한 번씩', String(s.chats) === '홍길동,김영희'], ['고른 대화를 저장', s.chat === '22'], ['보내지 못한 까닭', /bot was blocked/.test(s.problem)], ['제목에 (보내지 못함)', s.status === '(보내지 못함)'], ['보내지면 지워짐', s.fixed], ['글이 (설정됨)으로 돌아옴', s.back === '(설정됨)']],
+  },
+  {
+    name: 'ui-kakao-late', title: '카톡 중계: 인증번호를 기다리는 도중에 켜도 그 신청의 카톡 번호를 넣음',
+    patches: [KAKAO], seed: { applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000', kakao: '엄마' }], settings: { kakao: { on: false } } },
+    async drive({ ctx, api }) {
+      await openSite(ctx);
+      await until(() => api.log.count(TG, /온 인증번호/), 60000);
+      await sleep(4000);   // 꺼 둔 동안은 중계 프로그램을 부르지 않는다
+      const s = api.seen = { before: api.kakaoPolls || 0 };
+      const page = await openTab(ctx);
+      await unfold(page, 'relay');
+      await page.locator('#kkOn').check();
+      await until(async () => /^연결됨/.test(await text(page, '#kkStatus')));
+      s.status = await text(page, '#kkStatus');
+      api.kakao('엄마', `인증번호 [${api.otp}] 입니다`);
+      await until(() => api.log.count(TG, /✅ 신청 완료/), 30000);
+    },
+    check: (log, { seen: s }) => [['켜기 전에는 중계 프로그램을 부르지 않음', s.before === 0], ['켜면 연결 확인', /^연결됨/.test(s.status || '')],
+      ['카톡 번호를 넣었다고 알림', log.count(TG, /카카오톡\(엄마\)으로 온 번호를 넣습니다/) === 1], ['번호는 한 번만 넣음', log.count('번호칸', /^6자리/) === 1],
+      ['텔레그램 답장 없이 완료', log.count('답장') === 0 && log.count(TG, /✅ 신청 완료/) === 1]],
   },
   {
     name: 'ui-stop', title: '신청 중에 ■ → 물어보고, 그만두면 자리를 놓음',
