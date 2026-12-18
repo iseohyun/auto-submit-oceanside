@@ -2,12 +2,18 @@
  * 예약 사이트 탭의 본체: 서랍을 열고, 감시가 켜져 있으면 정해 둔 간격(기본 5초, ±1초 흔들림)마다 한 바퀴씩 돈다.
  *   한 바퀴 = 잔여석 받기(watch.js) → 자리가 났으면 신청(booking.js), 아니면 1지망 화면 미리 열어 두기(stage.js)
  * 같은 사이트 탭이 여러 개면 서비스 워커가 정한 한 탭(러너)만 감시 · 신청한다. 서랍 · 화면 기록은 탭마다 돈다.
+ * 러너가 자리를 잡으면(입장) 그 탭은 신청 탭이 되어 답장을 기다리고, 워커가 다른 탭을 깨워(없으면 새로 열어) 감시를 넘긴다.
  */
 (function (OSC) {
   const { sleep } = OSC;
   const MIN_GAP_MS = 3000;    // 바퀴 사이 최소 간격(시작에서 시작까지)
   const REST_MS = 1000;       // 한 바퀴가 간격보다 길었어도 이만큼은 쉰다
   const BACKOFF_MAX = 12;     // 하나도 받지 못하면 간격을 두 배씩, 최대 12배까지 늘린다
+  const STANDBY_MS = 5000;    // 다른 탭이 감시하는 동안 이만큼마다 물어본다(감시를 넘겨받을 때는 워커가 깨운다)
+
+  let wake = () => {};
+  /** 쉬다가 워커가 깨우면 바로 일어난다 */
+  const nap = (ms) => new Promise((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; });
 
   // ── 확장을 새로 읽었을 때 ──────────────────────────────────
   let retired = false;
@@ -51,7 +57,7 @@
     if (hit && entering) { leaveToHands(hit); return; }
     if (!OSC.onSite()) { reopen(hit, did); return; }
     if (hit) { await OSC.book(hit); return; }   // 한 바퀴에 하나만. 페이지가 다시 읽힐 수도 있다
-    OSC.routine(`감시 중 · ${new Date().toLocaleTimeString()} · ${did} 확인 · 기다리는 줄 ${OSC.ready(st).length}개${OSC.stageNote()}`);
+    OSC.routine(`감시 중 · ${new Date().toLocaleTimeString()} · ${did} 확인 · 기다리는 줄 ${OSC.ready(st).length}개${OSC.othersNote()}${OSC.stageNote()}`);
     await OSC.prepare(st);
   }
 
@@ -69,7 +75,12 @@
       }
       const r = await OSC.send({ type: 'isRunner' });
       OSC.runner = !!(r && r.runner);
-      if (!OSC.runner) { OSC.banner('다른 탭에서 감시 중입니다.'); await sleep(5000); continue; }
+      OSC.setOthers(r && r.others);
+      if (!OSC.runner) {
+        if (!OSC.flow()) OSC.banner('다른 탭에서 감시 중입니다.');
+        await nap(STANDBY_MS);
+        continue;
+      }
       let why = '';
       try {
         await cycle(st);
@@ -89,19 +100,24 @@
 
   // 감시가 멈췄는지 살피는 서비스 워커와, 감시를 끄거나 줄을 고치려는 대시보드의 물음에 지금 신청 중인지 답한다
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
+    if (m.type === 'wake') { wake(); reply({ ok: true }); return; }   // 다른 탭이 자리를 잡아 감시를 넘겨받는다
     if (m.type !== 'ping') return;
     const job = OSC.job();
-    reply({ booking: !!job, wishId: job && job.id, label: job && job.label, entered: !!(job && job.entered) });
+    reply({ booking: !!job, wishId: job && job.id, label: job && job.label, entered: !!(job && job.entered), busy: OSC.handsOn() || OSC.drawerBusy() });
   });
 
   /** 뜻밖의 오류로 끝나도 5초 뒤 다시 돈다. 확장과 끊겼으면 그만둔다 */
   async function main() {
     while (OSC.alive()) {
-      try { await watch(); } catch (e) { console.warn('[오션사이드] 감시를 다시 시작합니다', e); await sleep(5000); }
+      try { await watch(); } catch (e) { console.warn('[수강신청 도우미] 감시를 다시 시작합니다', e); await sleep(5000); }
     }
     retire();
   }
 
+  if (!OSC.site) return;   // 같은 주소 모양의 다른 사이트(대관 등)
   OSC.setupDrawer();
+  OSC.send({ type: 'hello' });   // 이 탭이 신청 탭이었다면(확장을 새로 읽은 뒤 새로고침 등) 그 신청은 끝났다고 알린다
   main();
+  // 끊길 때 확장에 묻고 있던 것은 답이 오지 않아 감시가 그 자리에서 멈출 수 있다. 그래도 탭을 새로 읽게 따로 살핀다
+  const dead = setInterval(() => { if (!OSC.alive()) { clearInterval(dead); retire(); } }, 2000);
 })(OSC);

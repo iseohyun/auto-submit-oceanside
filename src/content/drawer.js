@@ -28,7 +28,7 @@
       placeBanner();
     }
     bannerEl.textContent = `[수강신청 도우미] ${text}`;
-    if (OSC.runner && OSC.alive()) chrome.storage.local.set({ progress: { t: Date.now(), text } }).catch(() => {});
+    if (OSC.runner && OSC.alive()) chrome.storage.local.set({ [OSC.K('progress')]: { t: Date.now(), text } }).catch(() => {});
   };
   OSC.hasBanner = () => !!bannerEl;
 
@@ -48,7 +48,7 @@
     box.style.cssText = 'position:fixed;top:0;bottom:0;left:0;z-index:2147483647;' +
       'background:#f4f6f9;box-shadow:2px 0 12px rgba(0,0,0,.25);transition:transform .2s;';
     const frame = document.createElement('iframe');
-    frame.src = chrome.runtime.getURL('src/ui/dashboard.html?drawer=1');
+    frame.src = chrome.runtime.getURL(`src/ui/dashboard.html?drawer=1&site=${OSC.site}`);
     frame.title = '수강신청 도우미 대시보드';
     frame.style.cssText = 'border:0;width:100%;height:100%;display:block;';
     box.appendChild(frame);

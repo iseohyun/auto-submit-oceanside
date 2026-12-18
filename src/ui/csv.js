@@ -30,13 +30,14 @@
   }
 
   $('exportCsv').onclick = async () => {
-    const rows = await OSDB.all();
+    const site = OSU.site;
+    const rows = await OSDB.all(site);
     if (!rows.length) { alert('아직 기록이 없습니다.'); return; }
     const lines = [COLUMNS.map(([name]) => name), ...rows.map((r) => COLUMNS.map(([, get]) => get(r)))];
     const blob = new Blob([`﻿${lines.map((line) => line.map(cellText).join(',')).join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `오션사이드_잔여석_${new Date().toLocaleString('sv-SE').replace(/[-: ]/g, '').slice(0, 12)}.csv`;
+    a.download = `${OS.SITES[site].name}_잔여석_${new Date().toLocaleString('sv-SE').replace(/[-: ]/g, '').slice(0, 12)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
@@ -114,9 +115,10 @@
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
+    const site = OSU.site;   // 보는 사이트의 기록에 더한다
     try {
       const { recs, bad } = toRecords(parseCsv((await readText(file)).replace(/^﻿/, '')));
-      const have = new Set((await OSDB.all()).flatMap(keysOf));
+      const have = new Set((await OSDB.all(site)).flatMap(keysOf));
       const add = [];
       recs.forEach(({ rec, unit }) => {
         const key = recKey(rec, unit);
@@ -124,8 +126,8 @@
         if (unit === 1000) have.add(key);   // 파일 안에 같은 줄이 또 있으면 한 번만(분까지만 아는 줄은 서로 다를 수 있어 그대로)
         add.push(rec);
       });
-      if (add.length) await OSDB.addChanges(add);
-      alert(`불러왔습니다: ${num(add.length)}줄 더함 · ${num(recs.length - add.length)}줄은 이미 있어 건너뜀${bad ? ` · ${num(bad)}줄은 시각을 읽지 못함` : ''}`);
+      if (add.length) await OSDB.addChanges(site, add);
+      alert(`${OS.SITES[site].name} 기록에 불러왔습니다: ${num(add.length)}줄 더함 · ${num(recs.length - add.length)}줄은 이미 있어 건너뜀${bad ? ` · ${num(bad)}줄은 시각을 읽지 못함` : ''}`);
       OSU.render();
     } catch (err) {
       alert(`불러오지 못했습니다: ${err.message || err}`);
@@ -134,8 +136,8 @@
 
   // ── 지우기 ────────────────────────────────────────────────
   $('clearLog').onclick = async () => {
-    if (!confirm('잔여석 기록을 모두 지울까요? 되돌릴 수 없습니다.')) return;
-    try { await OSU.call({ type: 'clearRecords' }); } catch (e) { alert(`지우지 못했습니다. ${e.message}`); }
+    if (!confirm(`${OSU.siteInfo().name}의 잔여석 기록을 모두 지울까요? 되돌릴 수 없습니다.`)) return;
+    try { await OSU.call({ type: 'clearRecords', site: OSU.site }); } catch (e) { alert(`지우지 못했습니다. ${e.message}`); }
     OSU.render();
   };
 })(OSU);

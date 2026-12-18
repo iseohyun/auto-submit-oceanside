@@ -53,7 +53,7 @@ export default [
       await box.press('Space');   // 체크를 바꾸면 표를 다시 그린다
       await sleep(7000);
       s.focus = await dash.evaluate(() => document.activeElement.dataset.watch) === key;
-      s.watch = (await stored(dash, 'settings')).watch;
+      s.watch = (await stored(dash, 'oceanside.settings')).watch;
       await dash.locator('#tgSave').click();
       await sleep(500);
       s.saved = (await stored(dash, 'settings')).telegram.token;
@@ -94,13 +94,13 @@ export default [
       api.changedAt = (Date.now() - api.t0) / 1000;
       const s = api.seen = { status: await text(dash, '#catalogStatus'), checked: await dash.locator('#watchTable input:checked').count() };
       await sleep(14000);
-      s.settings = await stored(dash, 'settings');
+      s.settings = await stored(dash, 'oceanside.settings');
       api.down = true;
       await dash.locator('#groupSelect').selectOption(ADULT.code);
       await dash.waitForSelector('#catalogError:not([hidden])', { timeout: 15000 });
       await sleep(300);
       s.select = await dash.locator('#groupSelect').inputValue();
-      s.left = (await stored(dash, 'catalog')).products.length;
+      s.left = (await stored(dash, 'oceanside.catalog')).products.length;
     },
     fail(name) { return this.api && this.api.down && name === 'selectProductList' ? '200' : ''; },   // 상품분류 대신 엉뚱한 화면이 온다
     check: (log, { seen: s, changedAt }) => [['어린이 표가 보임', /상품분류 3개/.test(s.status)], ['어린이 쪽은 체크 없음', s.checked === 0], ['성인 체크를 적어 둠', (s.settings.watch[ADULT.code] || []).length > 5],
@@ -131,8 +131,8 @@ export default [
         const rec = (name, h, left) => ({ t: now - h * H, source: '감시', group, product: '성인강습(초급)', kind: '성인', name, capacity: '20 ( 20 )', left, prevLeft: null });
         // 0530: 구간이 남은 기록 — 10~9시간 전과 2~1시간 전에만 봤고 값은 그대로 1
         // 0630: 구간이 없는 옛 기록 — 22시간 전 2, 21.5시간 전 1, 그 뒤 8시간 넘게 기록이 없다가 13시간 전 0
-        await OSDB.addChanges([rec('0530 초급', 10, 1), rec('0630 초급', 22, 2), rec('0630 초급', 21.5, 1), rec('0630 초급', 13, 0)]);
-        await OSDB.addSpans([{ key: `${group}|성인강습(초급)`, from: now - 10 * H, to: now - 9 * H }, { key: `${group}|성인강습(초급)`, from: now - 2 * H, to: now - H }]);
+        await OSDB.addChanges('oceanside', [rec('0530 초급', 10, 1), rec('0630 초급', 22, 2), rec('0630 초급', 21.5, 1), rec('0630 초급', 13, 0)]);
+        await OSDB.addSpans('oceanside', [{ key: `${group}|성인강습(초급)`, from: now - 10 * H, to: now - 9 * H }, { key: `${group}|성인강습(초급)`, from: now - 2 * H, to: now - H }]);
         OSU.render();
         await new Promise((r) => setTimeout(r, 800));
         const bars = (name) => [...document.querySelectorAll('#seatCharts rect')].filter((r) => r.dataset.key.endsWith(name)).length;
@@ -147,11 +147,11 @@ export default [
       const page = await openTab(ctx);
       const said = [];
       page.on('dialog', (d) => { said.push(d.message()); d.accept(); });
-      const count = () => page.evaluate(() => OSDB.all().then((r) => r.length));
+      const count = () => page.evaluate(() => OSDB.all('oceanside').then((r) => r.length));
       await page.evaluate(async (group) => {
         const t = new Date(2026, 11, 16, 14, 3, 5, 123).getTime();
         const rec = (dt, name, left, more) => ({ t: t + dt, source: '감시', group, product: '성인강습(연수,마스터)', kind: '성인', name, capacity: '35 ( 34 )', left, prevLeft: 0, ...more });
-        await OSDB.addChanges([rec(0, '0930 연수', 1), rec(9000, '0930 연수', 0), rec(21000, '0930 연수', 1), rec(30000, '=1+1', -1), rec(40000, '0530 연수', 1, { source: '신청 확인', live: 'N', prevLive: null })]);
+        await OSDB.addChanges('oceanside', [rec(0, '0930 연수', 1), rec(9000, '0930 연수', 0), rec(21000, '0930 연수', 1), rec(30000, '=1+1', -1), rec(40000, '0530 연수', 1, { source: '신청 확인', live: 'N', prevLive: null })]);
       }, ADULT.name);
       const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#exportCsv').click()]);
       const csv = fs.readFileSync(await download.path(), 'utf8');
@@ -218,14 +218,15 @@ export default [
       await dash.locator('#toggleMonitor').click();
       await until(() => asked.length);
       await sleep(1000);
-      const s = api.seen = { asked: asked[0], kept: (await stored(dash, 'settings')).monitoring };
+      const s = api.seen = { asked: asked[0], kept: (await stored(dash, 'oceanside.settings')).monitoring };
       yes = true;
       await dash.locator('#toggleMonitor').click();
       await until(() => api.log.count(TG, /그만뒀습니다/));
       await sleep(2500);
-      s.off = (await stored(page.frames().find((f) => /dashboard\.html/.test(f.url())), 'settings')).monitoring;
+      s.off = (await stored(page.frames().find((f) => /dashboard\.html/.test(f.url())), 'oceanside.settings')).monitoring;
     },
-    check: (log, { seen: s }) => [['무엇을 신청 중인지 알림', /홍길동.*0930 연수.*신청하고 있습니다[\s\S]*잡은 자리를 놓습니다/.test(s.asked || '')], ['「취소」면 그대로', s.kept === true], ['「확인」이면 꺼짐', s.off === false], ['그만뒀다는 알림', log.count(TG, /감시를 꺼서 신청을 그만뒀습니다/) === 1], ['화면을 새로 읽음', log.count('페이지') === 2]],
+    check: (log, { seen: s }) => [['무엇을 신청 중인지 알림', /홍길동.*0930 연수.*신청하고 있습니다[\s\S]*잡은 자리를 놓습니다/.test(s.asked || '')], ['「취소」면 그대로', s.kept === true], ['「확인」이면 꺼짐', s.off === false], ['그만뒀다는 알림', log.count(TG, /감시를 꺼서 신청을 그만뒀습니다/) === 1],
+      ['신청 탭을 새로 읽음', log.count('페이지') === 3]],   // 처음(1), 입장하며 감시를 넘겨받은 새 탭(2), 그만둔 신청 탭(3)
   },
   {
     name: 'ui-list', title: '신청인 · 강습 추가, 끌어서 순서 바꾸기, 지우기', ...idle, seed: { settings: { monitoring: false } },
@@ -245,15 +246,15 @@ export default [
       await page.locator('#pickApplicant').selectOption({ label: '김영희' });
       await page.locator('#addWish').click();
       await page.locator('#wishes li').nth(1).waitFor();
-      const s = api.seen = { added: (await stored(page, 'wishes'))[1] };
+      const s = api.seen = { added: (await stored(page, 'oceanside.wishes'))[1] };
       await page.locator('#wishes li').nth(1).locator('.grip').dragTo(page.locator('#wishes li').nth(0), { targetPosition: { x: 20, y: 2 } });
       await sleep(500);
-      s.order = (await stored(page, 'wishes')).map((w) => w.className);
+      s.order = (await stored(page, 'oceanside.wishes')).map((w) => w.className);
       s.shown = await page.locator('#wishes .what b').allInnerTexts();
       await page.locator('#openApplicants').click();
       await page.locator('#applicants li', { hasText: '김영희' }).locator('button').click();
       await sleep(500);
-      s.left = [(await stored(page, 'applicants')).length, (await stored(page, 'wishes')).length];
+      s.left = [(await stored(page, 'applicants')).length, (await stored(page, 'oceanside.wishes')).length];
     },
     check: (log, { seen: s }) => [['모집 분류와 함께 추가', s.added.groupCode === ADULT.code && s.added.className === '1330 실버중급'], ['끈 순서대로 저장', String(s.order) === '1330 실버중급,0930 연수' && String(s.shown) === String(s.order)], ['신청인을 지우면 그 줄도', String(s.left) === '1,1']],
   },

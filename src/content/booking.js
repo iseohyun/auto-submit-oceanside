@@ -6,6 +6,8 @@
  *  - 신청하는 동안 감시를 끄거나 그 줄의 체크를 풀거나 지우면 그만두고 화면을 처음으로 돌린다(저장을 이미 보냈으면 결과까지 본다).
  *  - 실패하면 1분 쉬고 다시 한다. 같은 까닭이 이어지면 알림은 30분에 한 번만 보낸다.
  *    예약 저장의 답만 받지 못했으면 이미 예약됐을 수 있으므로, 같은 신청인의 다른 줄은 5분 쉬게 해 그 줄부터 다시 신청해 본다.
+ *  - 자리를 잡으면(입장) 이 탭은 신청 탭이 되고 감시는 다른 탭이 이어받는다(서비스 워커). 끝나면 워커에 알리고,
+ *    확장이 연 탭이면 10초 뒤 닫는다(실패로 끝났거나 사람이 이 탭을 쓰는 중이면 남김).
  */
 (function (OSC) {
   const { $, shown, must, waitFor, step, advance, alerted } = OSC;
@@ -13,6 +15,7 @@
   const UNSURE_PAUSE_MS = 5 * 60 * 1000;
   const RETELL_MS = 30 * 60 * 1000;
   const HOLD_MIN = 30;                  // 답장 대기 기본값(분)
+  const CLOSE_MS = 10 * 1000;           // 신청이 끝난 탭을 닫기 전에 결과를 보여 주는 시간
   const OVER_RE = /정원을 초과/;
   const STOP_TEXT = { off: '감시를 꺼서', unchecked: '목록에서 체크를 풀어서', deleted: '목록에서 지워서', changed: '목록에서 신청인을 바꿔서' };
   class Gone extends Error { }          // 받아 온 표로는 자리가 있었는데 화면에서 고를 수 없다 = 그 사이 다른 사람이 가져갔다
@@ -24,9 +27,11 @@
   // ── 그만두기: 신청하는 동안 대시보드에서 감시를 끄거나 그 줄을 고쳤다 ──
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== 'local' || !job || job.stop || job.closing) return;
-    if (ch.settings && !(ch.settings.newValue || {}).monitoring) job.stop = 'off';
-    else if (ch.wishes) {
-      const w = (ch.wishes.newValue || []).find((x) => x.id === job.id);
+    const mine = ch[OSC.K('settings')];
+    const list = ch[OSC.K('wishes')];
+    if (mine && !(mine.newValue || {}).monitoring) job.stop = 'off';
+    else if (list) {
+      const w = (list.newValue || []).find((x) => x.id === job.id);
       job.stop = !w ? 'deleted' : !OS.isWaiting(w) ? 'unchecked' : w.applicantId !== job.who ? 'changed' : '';
     }
     if (job.stop && job.flow) OSC.stopFlow(job.flow, job.stop);
@@ -83,8 +88,10 @@
     if (!shown($('#resInfoArea'))) throw new Error(OSC.lastAlert() || '예약자 정보 칸이 열리지 않았습니다');
 
     const took = OSC.timing(f, t0);   // 자리 발견부터 입장까지
-    console.info('[오션사이드] 입장까지', took);
+    console.info('[수강신청 도우미] 입장까지', took);
     job.entered = true;
+    OSC.send({ type: 'entered', wishId: w.id, who: app.id, label, place: OS.rowKey(w.groupCode, w.productCode, w.className) });   // 감시는 다른 탭이 이어받는다
+    OSC.runner = false;   // 대시보드 「감시」 아래 글은 감시 탭이 쓴다. 이 신청은 대시보드의 「진행 중인 신청」에 보인다
     await step(6, '이름 · 연락처', $('#resInfoArea'));
     OSC.setValue('#userName', app.name);
     OSC.setValue('#userPhoneNumber', String(app.phone).replace(/\D/g, ''));
@@ -120,11 +127,25 @@
     return '';
   }
 
+  /** 신청 탭이었으면(입장했으면) 끝났다고 워커에 알린다. 확장이 연 탭이고 다른 탭이 감시 중이면 결과를 10초 보여 주고 닫는다. 닫으면 true */
+  async function handBack(leave, keep) {
+    const busy = () => OSC.handsOn() || OSC.drawerBusy();
+    const r = await OSC.send({ type: 'bookEnd', keep, busy: busy() });
+    if (!(r && r.close)) return false;
+    OSC.banner(`${leave || '신청이 끝났습니다.'}\n다른 탭이 감시하고 있어 이 탭은 10초 뒤 닫습니다.`);
+    await OSC.sleep(CLOSE_MS);
+    if (busy()) return false;   // 그 사이 사람이 이 탭을 쓰기 시작했다
+    await OSC.send({ type: 'closeTab' });
+    return true;
+  }
+
   /** 자리가 난 줄(OSC.nextWish 가 고른 것)을 신청한다. 끝나거나 그만둘 때까지 돌아오지 않는다 */
   OSC.book = async function ({ w: { id }, app: { id: who } }) {
     const t0 = Date.now();
     job = { id, who };
     let leave = '';   // 화면을 처음으로 돌리는 까닭
+    let keep = false; // 실패로 끝남: 신청 탭이었으면 닫지 않고 화면을 남긴다
+    let entered = false;
     let f = null;
     try {
       // 이 바퀴를 시작한 뒤에 감시를 끄거나 그 줄을 고쳤으면 신청하지 않는다
@@ -157,12 +178,17 @@
           if (!told) tellFail(id, fail, `💨 ${label}\n${e.message}. 쉬지 않고 계속 지켜봅니다.\n⏱ ${took}`);
           OSC.banner(`${label}\n${e.message}. 쉬지 않고 계속 지켜봅니다. ⏱ ${took}`);
         } else if (job.over) OSC.banner(`정원 초과: ${label}\n자리가 풀리면 바로 다시 들어갑니다. ⏱ ${took}`);   // 기록 · 알림은 사이트 알림을 받은 때 이미 했다
-        else await failed(w, label, String(e.message || e), { extra: `\n⏱ 멈춘 때까지 ${took}`, unsure: e.unsure });
+        else {
+          keep = true;
+          await failed(w, label, String(e.message || e), { extra: `\n⏱ 멈춘 때까지 ${took}`, unsure: e.unsure });
+        }
       }
     } finally {
       if (f) OSC.endFlow(f);
+      entered = !!job.entered;
       job = null;
     }
+    if (entered && await handBack(leave, keep)) return;
     if (leave) await OSC.reload(leave);
   };
 })(OSC);

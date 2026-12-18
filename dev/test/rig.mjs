@@ -1,5 +1,5 @@
 /*
- * 시험 환경: 받아 둔 사이트 화면(site/)을 그대로 주는 모의 서버 + 모의 텔레그램 + 격리된 시험용 크로미움(확장 사본).
+ * 시험 환경: 받아 둔 사이트 화면(site/ 오션사이드, site/bandabi/ 반다비)을 그대로 주는 모의 서버 + 모의 텔레그램 + 격리된 시험용 크로미움(확장 사본).
  * 예약 사이트와 텔레그램 주소는 모두 이 서버로 돌리고 나머지 주소는 막는다(jQuery CDN만 예외). 실제 사이트 · 텔레그램에는 아무것도 가지 않는다.
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,12 +13,22 @@ const PROJECT = process.env.PROJECT || path.resolve(HERE, '..', '..');
 const SITE_DIR = path.join(HERE, 'site');
 export const SITE = 'https://reserv.tfunkorea.co.kr';
 export const SITE_URL = `${SITE}/sale/siteDetail/OCEANSIDE?indivimall=oceanside`;
+export const BANDABI_URL = `${SITE}/sale/siteDetail/BANDABI?indivimall=bandabi`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-if (!fs.existsSync(path.join(SITE_DIR, 'meta.json'))) throw new Error('사이트 화면이 없습니다. 먼저 「node fetch-site.mjs」를 한 번 돌려 주세요.');
-const meta = JSON.parse(fs.readFileSync(path.join(SITE_DIR, 'meta.json'), 'utf8'));
-const pages = new Map();
-const page = (name) => { if (!pages.has(name)) pages.set(name, fs.readFileSync(path.join(SITE_DIR, name), 'utf8')); return pages.get(name); };
+/** 받아 둔 사이트 하나: { company, key(저장 열쇠), meta, page(파일 이름) } */
+function siteData(company, key, dir) {
+  if (!fs.existsSync(path.join(dir, 'meta.json'))) return null;
+  const cache = new Map();
+  const page = (name) => { if (!cache.has(name)) cache.set(name, fs.readFileSync(path.join(dir, name), 'utf8')); return cache.get(name); };
+  return { company, key, meta: JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')), page };
+}
+const OCEAN = siteData('OCEANSIDE', 'oceanside', SITE_DIR);
+if (!OCEAN) throw new Error('사이트 화면이 없습니다. 먼저 「node fetch-site.mjs」를 한 번 돌려 주세요.');
+const BANDABI = siteData('BANDABI', 'bandabi', path.join(SITE_DIR, 'bandabi'));   // 없으면 반다비 시험만 못 한다(node fetch-site.mjs bandabi)
+const SITES = Object.fromEntries([OCEAN, BANDABI].filter(Boolean).map((x) => [x.company, x]));
+const { meta } = OCEAN;
+const page = OCEAN.page;
 
 // ── 시험용 크로미움 · 인증서 ───────────────────────────────
 /** 확장을 명령줄로 읽을 수 있는 크로미움(보통 크롬은 안 됨). 없으면 npx playwright-core install chromium */
@@ -51,18 +61,18 @@ const plain = (s) => s.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 const ROW_RE = /<tr[^>]*>[\s\S]*?<\/tr>/g;
 const cellsOf = (tr) => [...tr.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].map((m) => plain(m[1]));
 /** 상품분류 안의 강습들 [{ name, kind }] */
-export const classesOf = (code) => (page(`classes-${code}.html`).match(ROW_RE) || []).map(cellsOf)
+export const classesOf = (code, site = OCEAN) => (site.page(`classes-${code}.html`).match(ROW_RE) || []).map(cellsOf)
   .filter((c) => c.length >= 9 && c[0] !== '대분류').map((c) => ({ name: c[3], kind: c[2] }));
 
 /** 강습 표를 사이트 모양 그대로 만든다. free: { 강습명: 잔여 } — 나머지 줄은 자리가 없는 줄로 */
-function tableHtml(group, product, free) {
+function tableHtml(site, group, product, free) {
   let n = 0;
-  return page(`classes-${product.code}.html`).replaceAll(meta.group.name, group.name).replace(ROW_RE, (tr) => {
+  return site.page(`classes-${product.code}.html`).replaceAll(site.meta.group.name, group.name).replace(ROW_RE, (tr) => {
     const c = cellsOf(tr);
     if (c.length < 9 || c[0] === '대분류') return tr;
     const left = free[c[3]] || 0;
     const sub = `C${product.code.slice(1)}${++n}`;
-    const save = `trClick(this); fn_selectedTr.saveItem('OCEANSIDE', '${group.code}', '${group.name}', '${product.code}', '${product.name}', '${sub}', '${c[2]}-${c[3]}-${c[4]}', '${c[5].replace(/\D/g, '')}')`;
+    const save = `trClick(this); fn_selectedTr.saveItem('${site.company}', '${group.code}', '${group.name}', '${product.code}', '${product.name}', '${sub}', '${c[2]}-${c[3]}-${c[4]}', '${c[5].replace(/\D/g, '')}')`;
     let k = 0;
     return tr.replace(/^<tr[^>]*>/, left ? `<tr onclick="${save}" style="cursor:pointer;">` : '<tr style="background-color:darkgray;">')
       .replace(/(<th[^>]*>)[\s\S]*?(<\/th>)/g, (m, a, b) => (++k === 8 ? `${a}${left}${b}` : m))
@@ -71,16 +81,36 @@ function tableHtml(group, product, free) {
 }
 
 // ── 확장 사본 ──────────────────────────────────────────────
-export const wish = (productCode, className, { id = 'w1', who = 'a1', group = meta.group, ...rest } = {}) => ({
-  id, applicantId: who, productCode, productName: meta.products.find((p) => p.code === productCode).name, className, status: 'pending',
+/** 수강신청 목록 한 줄. 반다비 줄은 { site: 'BANDABI' } */
+export const wish = (productCode, className, { id = 'w1', who = 'a1', site = 'OCEANSIDE', group = SITES[site].meta.group, ...rest } = {}) => ({
+  id, applicantId: who, productCode, productName: SITES[site].meta.products.find((p) => p.code === productCode).name, className, status: 'pending',
   ...(group ? { groupCode: group.code, groupName: group.name } : {}), ...rest,
 });
 export const GROUPS = meta.groups;
-const products = meta.products.map((p) => ({ ...p, classes: classesOf(p.code) }));
-export const CATALOG = { groups: meta.groups, group: meta.group, products, at: Date.now(), byGroup: {} };
+const catalogOf = (site) => site && ({ groups: site.meta.groups, group: site.meta.group, products: site.meta.products.map((p) => ({ ...p, classes: classesOf(p.code, site) })), at: Date.now(), byGroup: {} });
+export const CATALOG = catalogOf(OCEAN);
+export const BANDABI_CATALOG = catalogOf(BANDABI);
 
-/** 시험마다 확장 사본을 만든다. patches: [[파일, 찾을 글, 바꿀 글]](찾을 글이 정확히 한 번), seed: 처음 저장된 값, worker: 서비스 워커에 더할 코드 */
-function makeExt({ name, patches = [], seed = {}, worker = '', hideAfter, siteTabAfter }) {
+// 저장 꼴: 함께 쓰는 것(settings · applicants · drawer · tgError)과 사이트마다의 것(「사이트.이름」). 설정 중 사이트 것은 아래 둘
+const SHARED_KEYS = ['settings', 'applicants', 'drawer', 'tgError'];
+const SITE_FIELDS = ['monitoring', 'watch'];
+/** 시험이 주는 값(사이트 이름 없이: wishes · catalog · latest …)을 지금 저장 꼴로. legacy 면 사이트가 하나뿐이던 때의 꼴 그대로.
+ *  사이트 이름이 붙은 열쇠(「bandabi.wishes」)는 그대로 둔다 */
+function storageOf({ legacy, site = 'oceanside', ...values }) {
+  if (legacy) return values;
+  const out = {};
+  Object.entries(values).forEach(([k, v]) => {
+    if (k.includes('.')) { out[k] = v; return; }
+    if (k !== 'settings') { out[SHARED_KEYS.includes(k) ? k : `${site}.${k}`] = v; return; }
+    out.settings = Object.fromEntries(Object.entries(v).filter(([f]) => !SITE_FIELDS.includes(f)));
+    out[`${site}.settings`] = Object.fromEntries(Object.entries(v).filter(([f]) => SITE_FIELDS.includes(f)));
+  });
+  return out;
+}
+
+/** 시험마다 확장 사본을 만든다. patches: [[파일, 찾을 글, 바꿀 글]](찾을 글이 정확히 한 번), worker: 서비스 워커에 더할 코드,
+ *  seed: 처음 저장된 값(사이트 이름 없이 적으면 오션사이드 자리에). seed.legacy: 예전 꼴로 넣고, 워커가 켜질 때처럼 옮기게 한다 */
+function makeExt({ name, patches = [], seed = {}, worker = '', hideAfter, siteTabAfter, urls = [] }) {
   const dir = path.join(HERE, 'ext', name);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -91,16 +121,20 @@ function makeExt({ name, patches = [], seed = {}, worker = '', hideAfter, siteTa
     if (s.split(from).length !== 2) throw new Error(`${name}: 고칠 자리가 한 곳이 아닙니다 — ${file} 의 「${from.slice(0, 60)}」`);
     fs.writeFileSync(p, s.replace(from, () => to));
   });
-  const data = {
+  const data = storageOf({
     applicants: [{ id: 'a1', name: '홍길동', phone: '01000000000' }],
     wishes: [wish('B104', '0930 연수')],
     catalog: CATALOG,
     ...seed,
     settings: { monitoring: true, intervalSec: 5, telegram: { token: 'TEST', chatId: '1' }, ...seed.settings },
-  };
-  const later = (sec, url) => (sec ? `setTimeout(() => chrome.tabs.create({ url: '${url}', active: true }), ${sec * 1000});` : '');
-  const code = `chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason !== 'install') return; chrome.storage.local.set(${JSON.stringify(data)});
-${later(hideAfter, `${SITE}/__blank`)}${later(siteTabAfter, SITE_URL)} });\n${worker}\n`;
+  });
+  // 예전 꼴은 넣은 뒤 워커가 켜질 때 하는 일(옮기기 → 알람 맞추기)을 한 번 더 한다(설치 때는 넣기 전에 이미 했으므로)
+  const migrate = seed.legacy ? '.then(() => OSS.migrate()).then(() => syncWatch())' : '';
+  const later = (sec, url, active = true) => (sec ? `setTimeout(() => chrome.tabs.create({ url: '${url}', active: ${active} }), ${sec * 1000});` : '');
+  // 처음 주소가 여럿이면 둘째부터는 뒤 탭으로 연다(시험용 크로미움은 명령줄에 주소를 둘 주면 아무것도 열지 않는다)
+  const more = urls.slice(1).map((url, i) => later(1.5 + i, url, false)).join('');
+  const code = `chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason !== 'install') return; chrome.storage.local.set(${JSON.stringify(data)})${migrate};
+${later(hideAfter, `${SITE}/__blank`)}${later(siteTabAfter, SITE_URL)}${more} });\n${worker}\n`;
   const bg = path.join(dir, 'background.js');
   fs.writeFileSync(bg, code + fs.readFileSync(bg, 'utf8'));
   return dir;
@@ -120,18 +154,21 @@ export class Log {
 
 // ── 모의 서버 ──────────────────────────────────────────────
 const DEFAULT_SEAT = 'B104|0930 연수';
-// 사이트 화면에 얹는 관찰 코드: 인증 창 · 번호 칸 · 탭이 보이는지를 기록하고, 시험이 시키는 것(api.cmd)을 1초마다 받아 실행한다
+// 사이트 화면에 얹는 관찰 코드: 인증 창 · 번호 칸 · 탭이 보이는지를 기록하고, 시험이 시키는 것(api.cmd)을 1초마다 받아 실행한다.
+// api.cmd 는 신청 화면(예약 정보 · 인증 창)이 떠 있는 탭만 받는다 — 입장하면 감시를 넘겨받는 탭이 따로 열리기 때문
 const PROBE = `<script>(function(){const p=(kind,text)=>fetch('/__ev',{method:'POST',body:JSON.stringify({kind,text})});window.__p=p;
 const m=document.getElementById('authModal'),n=document.getElementById('authNumber');let last='';
 const st=()=>{const d=getComputedStyle(m).display==='none'?'닫힘':'열림';if(d!==last){last=d;p('인증창',d);}};
 new MutationObserver(st).observe(m,{attributes:true});st();
 document.addEventListener('visibilitychange',()=>p('탭',document.visibilityState));
 n.addEventListener('input',()=>p('번호칸',n.value.length+'자리'));
-setInterval(async()=>{try{const c=await(await fetch('/__cmd')).text();if(c)eval(c);}catch{}},1000);})();</script>`;
+const r=document.getElementById('resInfoArea');const booking=()=>!!(r&&r.getClientRects().length)||last==='열림';
+setInterval(async()=>{try{const c=await(await fetch('/__cmd?booking='+(booking()?1:0))).text();if(c)eval(c);}catch{}},1000);})();</script>`;
 
 /**
  * 시나리오(sc) 하나의 서버. sc 에서 쓰는 것:
  *  seat: 자리가 나는 줄(「상품|강습명」 또는 「모집|상품|강습명」, 여러 줄이면 배열), openAt: 자리가 나는 때(초, 없으면 처음부터), closeAt: 자리가 없어지는 때,
+ *  seatAt: 줄마다 따로 자리가 나는 때({ 줄: 초 }, 없는 줄은 openAt),
  *  always: 늘 자리가 있는 줄
  *  fail(요청 이름, 상품코드, 초) → '500' · 'hang'(답하지 않음), available(초, 상품코드) → 'Y' · 'N'(신청 확인. 약속이면 그만큼 늦게 답함), otpSeconds · otpDelay(번째)
  *  save(번째) → 저장 결과 코드 또는 '500', page: 사이트 화면에 더할 코드(글 또는 몇 번째 읽기인지 받는 함수), hangPage(번째): 사이트 화면이 답하지 않음,
@@ -142,11 +179,11 @@ setInterval(async()=>{try{const c=await(await fetch('/__cmd')).text();if(c)eval(
 async function startServer(sc, api) {
   const { ev } = api;
   const now = () => (Date.now() - api.t0) / 1000;
-  const rowsOf = (list) => [list || []].flat().map((s) => (s.split('|').length === 3 ? s : `${meta.group.code}|${s}`).split('|'));
+  const rowsOf = (list) => [list || []].flat().map((s) => (s.split('|').length === 3 ? s : `${meta.group.code}|${s}`).split('|'));   // 모집을 적지 않으면 오션사이드 성인
   const freeIn = (group, code) => {
     const t = now();
-    const open = t >= (sc.openAt || 0) && t < (sc.closeAt || Infinity);
-    return Object.fromEntries([...rowsOf(sc.always), ...(open ? rowsOf(sc.seat || DEFAULT_SEAT) : [])].filter(([g, p]) => g === group && p === code).map(([, , name]) => [name, 1]));
+    const open = (s) => t >= ((sc.seatAt || {})[s] ?? (sc.openAt || 0)) && t < (sc.closeAt || Infinity);
+    return Object.fromEntries([...rowsOf(sc.always), ...rowsOf([sc.seat || DEFAULT_SEAT].flat().filter(open))].filter(([g, p]) => g === group && p === code).map(([, , name]) => [name, 1]));
   };
   const answerUpdates = (b, res, json) => {
     api.waiters.splice(0).forEach((answer) => answer('conflict'));   // 진짜 텔레그램처럼: 새로 들으면 앞에 듣고 있던 것은 409 로 끊는다
@@ -186,13 +223,21 @@ async function startServer(sc, api) {
       }
       const bad = sc.tgFail && sc.tgFail(api.tgSent = (api.tgSent || 0) + 1, b.text);
       if (bad) { ev('전송실패', `${bad} ${b.text}`); if (bad === 'cut') res.destroy(); else json({ ok: false, error_code: Number(bad), description: bad === '403' ? 'Forbidden: bot was blocked by the user' : 'Internal' }, Number(bad)); return; }
+      const id = api.msgId = (api.msgId || 0) + 1;   // 시험은 이 글의 일(on)에서 api.msgId 로 이 메시지에 답장할 수 있다
       ev('텔레그램', b.text);
-      json({ ok: true, result: {} });
+      json({ ok: true, result: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(b.chat_id) || 1 }, text: b.text } });
       return;
     }
     if (url === '/__ev') { const e = JSON.parse(data); ev(e.kind, e.text); json({}); return; }
-    if (url === '/__cmd') { const c = api.cmd; api.cmd = ''; send(200, 'text/plain', c); return; }
+    if (url === '/__cmd') { const c = /[?&]booking=1/.test(req.url) ? api.cmd : ''; if (c) api.cmd = ''; send(200, 'text/plain', c); return; }
     if (url === '/__blank') { html('<title>다른 탭</title>'); return; }
+    const pageOf = url.match(/^\/sale\/siteDetail\/([A-Z0-9]+)$/);
+    if (pageOf && SITES[pageOf[1]] && pageOf[1] !== 'OCEANSIDE') {   // 반다비 화면(오션사이드처럼 늦게 · 오류로 주는 시험은 없다)
+      const k = api.bloads = (api.bloads || 0) + 1;
+      ev('페이지', `${SITES[pageOf[1]].key} ${k}번째 읽음`);
+      html(SITES[pageOf[1]].page('page.html') + PROBE);
+      return;
+    }
     if (url.startsWith('/sale/siteDetail/OCEANSIDE')) {
       const k = api.loads = (api.loads || 0) + 1;
       if (sc.hangPage && sc.hangPage(k)) { ev('페이지', `${k}번째 — 답하지 않음`); return; }
@@ -214,8 +259,11 @@ async function startServer(sc, api) {
 
     const q = new URLSearchParams(data);
     const name = url.split('/').pop();
-    const group = meta.groups.find((g) => g.code === q.get('productGroupCode')) || meta.group;
-    const product = meta.products.find((p) => p.code === q.get('productCode'));
+    // 어느 사이트의 요청인가: 보낸 회사 코드, 없으면 보낸 화면의 주소
+    const from = String(req.headers.referer || '').match(/\/sale\/siteDetail\/([A-Z0-9]+)/);
+    const site = SITES[q.get('companyCode')] || (from && SITES[from[1]]) || OCEAN;
+    const group = site.meta.groups.find((g) => g.code === q.get('productGroupCode')) || site.meta.group;
+    const product = site.meta.products.find((p) => p.code === q.get('productCode'));
     const bad = sc.fail && url.startsWith('/company/') && sc.fail(name, product && product.code, now());
     const mark = bad ? ` → ${bad}` : '';
     if (name === 'selectProductGroupList' || name === 'selectProductList') ev('요청', `${name}${name === 'selectProductList' ? ` ${group.code}` : ''}${mark}`);
@@ -224,17 +272,19 @@ async function startServer(sc, api) {
     if (bad === 'hang') return;
     if (bad) { send(Number(bad), 'text/plain', 'error'); return; }
     switch (name) {
-      case 'selectProductGroupList': html(page('groups.html')); return;
+      case 'selectProductGroupList': html(site.page('groups.html')); return;
       // 어린이 모집에는 성인강습(초 · 중 · 고급) 모양의 상품분류만 둔다
-      case 'selectProductList': html(page('products.html').split(/(?=<div class="col-lg-3 col-md-6)/).filter((x) => group.code === meta.group.code || !/'B10[4-9]', 'productCard'/.test(x)).join('')); return;
-      case 'selectSubProductListForClassLimit': html(tableHtml(group, product, free)); return;
+      case 'selectProductList': html(site.page('products.html').split(/(?=<div class="col-lg-3 col-md-6)/).filter((x) => group.code === site.meta.group.code || !/'B10[4-9]', 'productCard'/.test(x)).join('')); return;
+      case 'selectSubProductListForClassLimit': html(tableHtml(site, group, product, free)); return;
       case 'selectAvailableCntForEducationReserve': { const yn = sc.available ? await sc.available(now(), product.code) : 'Y'; ev('신청확인', `${group.code} ${product.code} ${q.get('subProductCode')} ${yn}`); json({ availableYN: yn }); return; }
       case 'insertTfOrderLogReqData': ev('입장', `${group.code} ${product.code} ${q.get('productSubName')}`); json({ resInsResult: 1 }); return;
       case 'sendOTP': {
         const n = api.sent = (api.sent || 0) + 1;
         if (sc.otpDelay) await sleep(sc.otpDelay(n));
         api.otp = String(100000 + Math.floor(Math.random() * 899999));
-        ev('인증발송', `${n}번째`);
+        api.otpOf[site.key] = api.otp;   // 사이트마다 마지막으로 보낸 번호
+        api.otpBy[q.get('userName') || ''] = api.otp;   // 신청인마다(같은 사이트에서 함께 신청할 때)
+        ev('인증발송', `${n}번째${site === OCEAN ? '' : ` · ${site.key}`}`);
         json({ resultFlag: '0', otpCode: api.otp });
         return;
       }
@@ -256,21 +306,21 @@ const removeDir = (dir) => { try { fs.rmSync(dir, { recursive: true, force: true
 
 /**
  * 시나리오 하나를 돌리고 { log, errors } 를 준다. 위의 서버 · 확장 설정에 더해:
- *  seconds: 가장 오래 도는 시간, on(api, e): 일이 일어날 때마다(api.say 로 답장, api.cmd 로 사이트 화면에서 실행, api.finish 로 끝냄),
+ *  seconds: 가장 오래 도는 시간, on(api, e): 일이 일어날 때마다(api.say 로 답장, api.cmd 로 신청 화면이 떠 있는 사이트 탭에서 실행, api.finish 로 끝냄),
  *  drive({ ctx, api }): 화면을 직접 눌러 보는 시험(playwright). 디버거가 붙으므로 워커 수명을 보는 시험에는 쓰지 않는다
  */
 export async function run(sc, { echo = false } = {}) {
   const log = new Log();
-  const api = sc.api = { t0: Date.now(), log, updates: [], waiters: [], cmd: '', otp: '', over: false, seen: {} };
+  const api = sc.api = { t0: Date.now(), log, updates: [], waiters: [], cmd: '', otp: '', otpOf: {}, otpBy: {}, over: false, seen: {} };
   api.ev = (kind, text) => {
     const e = { at: (Date.now() - api.t0) / 1000, kind, text: String(text ?? '') };
     log.events.push(e);
     if (echo) console.log(line(e));
     if (sc.on) sc.on(api, e);
   };
-  api.say = (text, chat = { id: 1, first_name: '홍길동' }) => {   // 사용자가 텔레그램에 답장
-    api.ev('답장', text);
-    api.updates.push({ update_id: 1000 + api.updates.length, message: { chat, text } });
+  api.say = (text, chat = { id: 1, first_name: '홍길동' }, replyTo = 0) => {   // 사용자가 텔레그램에 답장(replyTo: 봇의 그 메시지에 「답장」으로)
+    api.ev('답장', replyTo ? `${text} (메시지 ${replyTo}에 답장)` : text);
+    api.updates.push({ update_id: 1000 + api.updates.length, message: { chat, text, date: Math.floor(Date.now() / 1000), ...(replyTo ? { reply_to_message: { message_id: replyTo } } : {}) } });
     api.waiters.splice(0).forEach((answer) => answer());
   };
   api.finish = (ms = 1000) => setTimeout(() => { api.over = true; }, ms);
@@ -295,7 +345,7 @@ export async function run(sc, { echo = false } = {}) {
       try { await sc.drive({ ctx, api }); } catch (e) { errors.push(`시험이 끊김: ${String(e.message || e).split('\n')[0]}`); }
       await ctx.close();
     } else {
-      const chrome = spawn(CHROME, [`--user-data-dir=${profile}`, '--headless=new', '--window-size=1400,900', ...args, SITE_URL], { stdio: 'ignore' });
+      const chrome = spawn(CHROME, [`--user-data-dir=${profile}`, '--headless=new', '--window-size=1400,900', ...args, (sc.urls || [SITE_URL])[0]], { stdio: 'ignore' });
       const until = Date.now() + sc.seconds * 1000;
       while (Date.now() < until && !api.over) await sleep(200);
       try { execFileSync('taskkill', ['/PID', String(chrome.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* 이미 끝남 */ }

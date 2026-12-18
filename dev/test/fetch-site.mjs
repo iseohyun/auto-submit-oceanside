@@ -1,12 +1,15 @@
 // 예약 사이트의 지금 화면을 site/ 에 받아 둔다(시험할 때 모의 서버가 그대로 돌려준다).
+//   node fetch-site.mjs           오션사이드 → site/
+//   node fetch-site.mjs bandabi   반다비 → site/bandabi/
 // 확장이 감시할 때 보내는 것과 같은 조회 요청을 1초 간격으로 한 번씩만 보낸다. 신청 · 인증 요청은 없다.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const ORIGIN = 'https://reserv.tfunkorea.co.kr';
-const COMPANY = 'OCEANSIDE';
-const DIR = path.join(import.meta.dirname, 'site');
-const jsp = (name) => `t-fun/sale/indivimall/oceanside/ajax/${name}`;
+const KEY = process.argv[2] === 'bandabi' ? 'bandabi' : 'oceanside';
+const COMPANY = KEY.toUpperCase();
+const DIR = path.join(import.meta.dirname, 'site', ...(KEY === 'oceanside' ? [] : [KEY]));
+const jsp = (name) => `t-fun/sale/indivimall/${KEY}/ajax/${name}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const quoted = (s) => [...s.matchAll(/'([^']*)'/g)].map((m) => m[1]);
 const save = (name, text) => { fs.writeFileSync(path.join(DIR, name), text); console.log(`${name} ${text.length}자`); };
@@ -23,7 +26,7 @@ async function get(url, data) {
 }
 
 fs.mkdirSync(DIR, { recursive: true });
-save('page.html', await get(`/sale/siteDetail/${COMPANY}?indivimall=oceanside`));
+save('page.html', await get(`/sale/siteDetail/${COMPANY}?indivimall=${KEY}`));
 
 const groupsHtml = await get('/company/selectProductGroupList', { jsp: jsp('tfun-sale-productGroupListAjax'), companyCode: COMPANY });
 save('groups.html', groupsHtml);

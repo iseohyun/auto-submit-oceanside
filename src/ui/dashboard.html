@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>오션사이드 수강신청 도우미</title>
+  <title>수영장 수강신청 도우미</title>
   <link rel="stylesheet" href="../styles/app.css">
 </head>
 <body>
   <header class="top">
-    <h1>오션사이드 수강신청 도우미</h1>
+    <h1>수영장 수강신청 도우미</h1>
     <span id="version" class="muted"></span>
+    <nav id="sites" class="sites" aria-label="사이트 고르기"></nav>
     <a class="drawer-only" href="dashboard.html" target="_blank" rel="noopener">새 탭에서 크게 보기</a>
   </header>
 
@@ -26,6 +27,7 @@
         </span>
       </div>
       <p id="progressText" class="progress-text" hidden></p>
+      <ul id="bookingList" class="bookings" aria-label="진행 중인 신청" hidden></ul>
       <div class="fold-body">
         <p id="monitorStatus" class="status-line"></p>
         <div class="row">
@@ -139,6 +141,7 @@
     </div>
   </dialog>
 
+  <script src="../shared/sites.js"></script>
   <script src="../shared/site.js"></script>
   <script src="../shared/store.js"></script>
   <script src="../shared/db.js"></script>

@@ -2,7 +2,7 @@
  * 감시 · 신청 시나리오(화면은 사이트 탭 그대로, 서버와 텔레그램은 모의). 대시보드 화면은 ui.mjs.
  * 하나 = { name, title, seconds, …설정(rig.mjs 참고), check(log, api) → [[조건, 맞는가]] }
  */
-import { CATALOG, GROUPS, SITE, SITE_URL, wish } from './rig.mjs';
+import { BANDABI_CATALOG, BANDABI_URL, CATALOG, GROUPS, SITE, SITE_URL, wish } from './rig.mjs';
 
 const TG = '텔레그램';
 const ASK = /온 인증번호 6자리/;           // 봇이 인증번호를 묻는 글
@@ -21,9 +21,13 @@ const at = (sec, code) => `chrome.runtime.onInstalled.addListener(({ reason }) =
   const tabs = await chrome.tabs.query({ url: '${SITE}/sale/siteDetail/OCEANSIDE*' });
   const edit = async (key, fn) => { const got = await chrome.storage.local.get(key); await chrome.storage.local.set({ [key]: fn(got[key]) }); };
   ${code} }, ${sec * 1000}); });\n`;
+/** sec 초에 열려 있는 오션사이드 탭 수를 「탭수」로 남긴다(「탭」은 화면이 보이는지) */
+const tabsAt = (sec) => at(sec, note('탭수', 'String(tabs.length)'));
+/** 자리를 잡은 뒤 감시를 넘길 새 탭을 열지 않는 사본(신청 탭 하나뿐일 때를 시험) */
+const NO_SPARE = ['background.js', 'const t = await chrome.tabs.create({ url: OS.SITES[site].url, active: false, windowId: tab.windowId, index: tab.index + 1 }).catch(() => null);', 'const t = null;'];
 /** 멈춤 확인을 1분마다 → 6초마다, 기준 90초 → 15초로 줄인 사본 */
 const FAST = [['background.js', 'periodInMinutes: 1 }', 'periodInMinutes: 0.1 }'], ['background.js', 'Math.max(90, ', 'Math.max(14, ']];
-const showWish = `${note('목록', "JSON.stringify((await chrome.storage.local.get('wishes')).wishes.map(({ id, enabled, status, note, fail, pausedUntil }) => ({ id, enabled, status, note, fail: fail && fail.n, rest: pausedUntil > Date.now() })))")};`;
+const showWish = `${note('목록', "JSON.stringify((await chrome.storage.local.get('oceanside.wishes'))['oceanside.wishes'].map(({ id, enabled, status, note, fail, pausedUntil }) => ({ id, enabled, status, note, fail: fail && fail.n, rest: pausedUntil > Date.now() })))")};`;
 
 /** 대시보드 「텔레그램」에 보일 실패 까닭이 적히면 남긴다 */
 const showTg = `chrome.storage.onChanged.addListener((ch) => { const v = ch.tgError && ch.tgError.newValue; if (v) ${note('텔레그램오류', "v.what + ': ' + v.why")}; });\n`;
@@ -56,7 +60,7 @@ const speed = [
 // ── 인증번호 ────────────────────────────────────────────────
 const otp = [
   {
-    name: 'late', title: '인증 창이 열린 채 75초 뒤 답장', on: answer(75), seconds: 130,
+    name: 'late', title: '인증 창이 열린 채 75초 뒤 답장', on: answer(75), seconds: 130, patches: [NO_SPARE],   // 다른 탭이 워커를 깨워 두지 않을 때도
     check: (log) => [['듣는 동안 워커가 꺼지지 않음', !log.count('폴링끊김') || log.at('폴링끊김') > log.at(TG, DONE)], done(log)],
   },
   // 워커가 30초 만에 꺼지는 사본(듣는 동안 저장소를 부르지 않게 고침): 알람이 다시 켜면 이어서 듣는가
@@ -65,6 +69,7 @@ const otp = [
     patches: [
       ['background.js', '    const tg = await telegramConf();\n    if (!tg) break;\n    let updates;', '    const tg = globalThis.__tg || (globalThis.__tg = await telegramConf());\n    if (!tg) break;\n    let updates;'],
       ['background.js', "      await noteTg('답장 듣기', null);\n", ''],
+      NO_SPARE,   // 감시를 이어받은 탭이 5초마다 말을 걸면 워커가 꺼지지 않는다
     ],
     on(api, e) {
       if (e.kind === '폴링끊김' && !api.cut) { api.cut = true; if (when === 'dead') setTimeout(() => api.say(api.otp), 1000); }
@@ -156,14 +161,18 @@ const otp = [
 ];
 
 // ── 신청하는 동안 대시보드에서 고침 ─────────────────────────
+// 입장하면 감시는 새 탭이 이어받는다(페이지 2번째 읽음). 그만두면 신청 탭을 새로 읽어(3번째) 감시를 돌려받고 새 탭은 닫는다
 const quit = (name, title, code, text) => ({
-  name, title, seconds: 45, worker: at(20, code) + at(38, showWish),
-  check: (log) => [['입장했음', log.at('입장') < 20], ['그만뒀다는 알림', log.count(TG, text) === 1], ['화면을 새로 읽음', log.count('페이지', /읽음/) === 2], ['다시 들어가지 않음', log.count('입장') === 1], ['저장 안 함', log.count('예약저장') === 0]],
+  name, title, seconds: 45, worker: at(20, code) + at(38, showWish) + tabsAt(39),
+  on(api, e) { if (e.kind === '탭수') api.finish(); },
+  check: (log) => [['입장했음', log.at('입장') < 20], ['그만뒀다는 알림', log.count(TG, text) === 1],
+    ['신청 탭을 새로 읽음', log.count('페이지', /읽음/) === 3 && log.at('페이지', /읽음/, 20) < 26], ['감시를 넘겨받았던 새 탭은 닫음', (log.all('탭수')[0] || {}).text === '1'],
+    ['다시 들어가지 않음', log.count('입장') === 1], ['저장 안 함', log.count('예약저장') === 0]],
 });
 const stopping = [
-  quit('quit-off', '답장을 기다리는 중에 감시를 끔', "await edit('settings', (s) => ({ ...s, monitoring: false }));", /감시를 꺼서 신청을 그만뒀습니다/),
-  quit('quit-uncheck', '답장을 기다리는 중에 그 줄의 체크를 풂', "await edit('wishes', (l) => l.map((w) => ({ ...w, enabled: false })));", /체크를 풀어서 신청을 그만뒀습니다/),
-  quit('quit-delete', '답장을 기다리는 중에 그 줄을 지움', "await edit('wishes', () => []);", /지워서 신청을 그만뒀습니다/),
+  quit('quit-off', '답장을 기다리는 중에 감시를 끔', "await edit('oceanside.settings', (s) => ({ ...s, monitoring: false }));", /감시를 꺼서 신청을 그만뒀습니다/),
+  quit('quit-uncheck', '답장을 기다리는 중에 그 줄의 체크를 풂', "await edit('oceanside.wishes', (l) => l.map((w) => ({ ...w, enabled: false })));", /체크를 풀어서 신청을 그만뒀습니다/),
+  quit('quit-delete', '답장을 기다리는 중에 그 줄을 지움', "await edit('oceanside.wishes', () => []);", /지워서 신청을 그만뒀습니다/),
 ];
 
 // ── 실패하고 다시 ──────────────────────────────────────────
@@ -251,8 +260,20 @@ const order = [
     check: (log) => [['어린이 모집으로 입장', log.count('입장', /^A151 B101/) === 1 && log.count('입장') === 1], done(log)],
   },
   {
-    name: 'old-data', title: '예전 저장(모집 분류가 없는 목록, 설정 속 서랍 상태)도 그대로 씀', openAt: 15, seconds: 60, on: answer(2), seed: { wishes: [wish('B104', '0930 연수', { group: null })], settings: { drawerOpen: false, drawerWidth: 500 } },
-    check: (log) => [done(log)],
+    name: 'old-data', title: '예전 저장(사이트 이름 없는 열쇠, 모집 분류가 없는 목록, 설정 속 서랍 상태)을 옮겨 그대로 씀', openAt: 15, seconds: 60, on: answer(2),
+    seed: { legacy: true, wishes: [wish('B104', '0930 연수', { group: null })], settings: { drawerOpen: false, drawerWidth: 500 } },
+    worker: at(10, note('저장', "JSON.stringify(await chrome.storage.local.get(null), (k, v) => (k === 'catalog' || k === 'oceanside.catalog' ? (v && v.group && v.group.code) : v))")),
+    check: (log) => {
+      const got = JSON.parse((log.all('저장')[0] || { text: '{}' }).text);
+      const mine = got['oceanside.settings'] || {};
+      return [
+        ['예전 열쇠는 없어짐', ['wishes', 'catalog', 'status', 'latest'].every((k) => !(k in got))],
+        ['오션사이드 자리로 옮김', Array.isArray(got['oceanside.wishes']) && got['oceanside.catalog'] === CATALOG.group.code],
+        ['감시 켜기는 사이트 설정으로', mine.monitoring === true && !('monitoring' in (got.settings || {}))],
+        ['서랍 상태는 drawer 로', got.drawer && got.drawer.open === false && got.drawer.width === 500],
+        ['모집 분류를 채움', (got['oceanside.wishes'] || [])[0] && got['oceanside.wishes'][0].groupCode === CATALOG.group.code],
+        done(log)];
+    },
   },
 ];
 
@@ -335,7 +356,7 @@ const watch = [
   },
   {
     name: 'frozen', title: '답장을 기다리는 탭을 크롬이 얼림 → 새로 열지 않고 알리기만(붙잡은 자리를 놓지 않게)', hideAfter: 8, on: answer(45), seconds: 75,
-    patches: [...FAST, ['background.js', 'const tabs = fresh ? [] : await chrome.tabs.query({ url: OS.SITE_TABS });', 'const tabs = fresh ? [] : (await chrome.tabs.query({ url: OS.SITE_TABS })).map((t) => ({ ...t, frozen: true }));']],
+    patches: [...FAST, ['background.js', 'const tabs = fresh ? [] : await siteTabs(site);', 'const tabs = fresh ? [] : (await siteTabs(site)).map((t) => ({ ...t, frozen: true }));'], NO_SPARE],
     check: (log) => [['화면을 그대로 둠', log.count('페이지', /읽음/) === 1], ['탭을 재웠다고 알림', log.count(TG, /재웠습니다/) === 1], done(log)],
   },
   {
@@ -344,7 +365,8 @@ const watch = [
   },
   {
     name: 'bad-page-seat', title: '화면이 계속 오류인데 자리가 남 → 알리고 15초마다 새로 열어, 열리면 신청', openAt: 45, seconds: 130, badPage: (k, t) => (t > 10 && t < 80 ? '502' : ''), on: answer(2), patches: [OLD_STAGE],
-    check: (log) => [['새로 여는 간격 14~25초', log.gaps('페이지', /./, 45, 100).every((g) => g > 14 && g < 25)], ['자리를 알림 1번', log.count(TG, /🟢[^]*예약 화면이 열리지 않아/) === 1], ['열린 뒤 바로 신청', within(log.at('입장') - 80, 25)], done(log)],
+    // 입장한 뒤에는 감시를 넘겨받을 새 탭이 열리므로(페이지 읽음) 간격은 입장 전까지만 본다
+    check: (log) => [['새로 여는 간격 14~25초', log.gaps('페이지', /./, 45, log.at('입장')).every((g) => g > 14 && g < 25)], ['자리를 알림 1번', log.count(TG, /🟢[^]*예약 화면이 열리지 않아/) === 1], ['열린 뒤 바로 신청', within(log.at('입장') - 80, 25)], done(log)],
   },
   {
     name: 'no-button', title: '사이트가 바뀌어 「예약하기」가 없음 → 되풀이해 새로 열지 않고, 못 한다고 알림', openAt: 45, seconds: 100,
@@ -362,12 +384,12 @@ const watch = [
   },
   {
     name: 'sleep-takeover', title: '감시 탭이 잠듦 → 남은 사이트 탭이 이어받음', openAt: Infinity, patches: FAST, siteTabAfter: 10, seconds: 55,
-    worker: at(25, `const { status } = await chrome.storage.local.get('status'); await chrome.tabs.discard(status.runnerTab); ${note('사람', "'감시 탭을 재움'")};`),
+    worker: at(25, `const status = (await chrome.storage.local.get('oceanside.status'))['oceanside.status']; await chrome.tabs.discard(status.runnerTab); ${note('사람', "'감시 탭을 재움'")};`),
     check(log) { const left = log.at('사람'); return [['8초 안에 이어받음', within(log.at('표', /./, left + 0.5) - left, 8)], ['멈춤 알림 없음', log.count(TG, STALL) === 0]]; },
   },
   {
     name: 'off', title: '감시를 끄면 알람이 없어지고 알리지 않음', openAt: Infinity, patches: FAST, hideAfter: 8, seconds: 62,
-    worker: at(20, "await edit('settings', (s) => ({ ...s, monitoring: false }));") + at(24, `await chrome.tabs.remove(tabs.map((t) => t.id)); ${note('알람', "String((await chrome.alarms.getAll()).length)")};`),   // 그 뒤로는 워커도 꺼진다
+    worker: at(20, "await edit('oceanside.settings', (s) => ({ ...s, monitoring: false }));") + at(24, `await chrome.tabs.remove(tabs.map((t) => t.id)); ${note('알람', "String((await chrome.alarms.getAll()).length)")};`),   // 그 뒤로는 워커도 꺼진다
     check: (log) => [['남은 알람 없음', log.count('알람', /^0$/) === 1], ['멈춤 알림 없음', log.count(TG, STALL) === 0]],
   },
   { name: 'hold', title: '답장을 기다리는 60초 동안 멈춤 알림 없음', patches: FAST, hideAfter: 8, seconds: 80, check: (log) => [['입장했음', log.count('입장') === 1], ['멈춤 알림 없음', log.count(TG, STALL) === 0]] },
@@ -379,7 +401,9 @@ const watch = [
   },
   {
     name: 'update-booking', title: '답장을 기다리는 중에 확장을 새로 읽음 → 화면을 건드리지 않음', seconds: 45, worker: at(20, 'chrome.runtime.reload();'),
-    check: (log) => [['입장했음', log.at('입장') < 20], ['화면을 그대로 둠', log.count('페이지', /읽음/) === 1]],
+    // 페이지: 처음(1), 입장하며 감시를 넘겨받은 새 탭(2), 그 탭이 새 확장으로 다시 읽힘(3). 신청 탭은 그대로
+    check: (log) => [['입장했음', log.at('입장') < 20], ['신청 탭 화면은 그대로 둠', log.count('페이지', /읽음/) === 3],
+      ['자리를 붙잡은 신청인을 다시 신청하지 않음', log.count('입장') === 1]],
   },
 ];
 
@@ -401,4 +425,105 @@ const telegram = [
   },
 ];
 
-export default [...speed, ...otp, ...stopping, ...failing, ...order, ...trouble, ...watch, ...telegram];
+// ── 여러 사이트 ─────────────────────────────────────────────
+// 반다비 줄은 「A126|상품|강습명」(반다비의 모집 코드). 저장은 bandabi.* 자리에
+const BANDABI_SEAT = 'A126|B102|0700초급';
+const bandabiSeed = (more = {}) => ({ 'bandabi.settings': { monitoring: true }, 'bandabi.catalog': BANDABI_CATALOG, 'bandabi.wishes': [wish('B102', '0700초급', { id: 'b1', site: 'BANDABI' })], ...more });
+/** 두 사이트가 함께 물을 때 사이트마다 맞는 번호로 sec 초 뒤 답장한다. 완료가 2번 오면 마친다.
+ *  style — reply: 그 물음 메시지에 「답장」으로, prefix: 앞에 사이트 이름을 붙여, plain: 둘 다 물은 뒤 아무 표시 없이 한 번 보내 보고
+ *  봇이 어느 것인지 물으면 그때 「답장」으로 */
+const answerEach = (sec, style = 'reply') => (api, e) => {
+  if (e.kind !== TG) return;
+  const asks = api.asks || (api.asks = {});
+  const reply = (key) => api.say(api.otpOf[key], undefined, asks[key]);
+  if (ASK.test(e.text)) {
+    const key = /^\[반다비\]/.test(e.text) ? 'bandabi' : 'oceanside';
+    asks[key] = api.msgId;   // 방금 보낸 이 물음
+    if (style === 'reply') setTimeout(() => reply(key), sec * 1000);
+    if (style === 'prefix') setTimeout(() => api.say(`${key === 'bandabi' ? '반다비' : '오션'} ${api.otpOf[key]}`), sec * 1000);
+    if (style === 'plain' && asks.bandabi && asks.oceanside && !api.plain) { api.plain = true; setTimeout(() => api.say(api.otpOf.bandabi), sec * 1000); }
+  }
+  if (style === 'plain' && /어느 것인지 모릅니다/.test(e.text)) setTimeout(() => { reply('bandabi'); setTimeout(() => reply('oceanside'), 1500); }, sec * 1000);
+  if (DONE.test(e.text) && api.log.count(TG, DONE) >= 2) api.finish();
+};
+/** 신청인마다 받은 번호를 sec 초 뒤 그 물음 메시지에 「답장」으로. 「탭수」 기록이 오면 마친다 */
+const answerByName = (sec) => (api, e) => {
+  if (e.kind === '탭수') api.finish();
+  if (e.kind !== TG || !ASK.test(e.text)) return;
+  const [, name] = e.text.match(/🔐 (\S+) · /) || [];
+  const id = api.msgId;
+  setTimeout(() => api.say(api.otpBy[name], undefined, id), sec * 1000);
+};
+const two = [{ id: 'a0', name: '가나다', phone: '01000000000' }, { id: 'a1', name: '라마바', phone: '01000000001' }];
+const four = [...two, { id: 'a2', name: '사아자', phone: '01000000002' }, { id: 'a3', name: '차카타', phone: '01000000003' }];
+const FOUR_SEATS = ['B104|0930 연수', 'B101|0630 초급', 'B102|0730 중급', 'B103|0830 고급'];
+const sameSite = [
+  {
+    name: 'same-site-two', title: '한 사이트 두 신청인: 첫 신청이 답장을 기다리는 동안 새 탭이 감시해 둘째도 입장 → 번호를 각자에, 끝나면 탭 하나',
+    seat: ['B104|0930 연수', 'B101|0630 초급'], seatAt: { 'B104|0930 연수': 15, 'B101|0630 초급': 25 }, seconds: 90, on: answerByName(20), worker: tabsAt(72),
+    seed: { applicants: two, wishes: [wish('B104', '0930 연수', { who: 'a0' }), wish('B101', '0630 초급', { id: 'w2', who: 'a1' })] },
+    check: (log) => [
+      ['감시는 이어짐', Math.max(...log.gaps('표', /./, 15, 55)) < 9],
+      ['첫 신청이 기다리는 동안 둘째 입장', log.count('입장') === 2 && log.at('입장', /B101/) < log.at('답장')],
+      ['둘째 물음에 답장 방법을 붙임', log.count(TG, /기다리는 신청이 2개/) === 1],
+      ['다른 신청의 번호를 넣지 않음', log.count(TG, /맞지 않습니다/) === 0],
+      ['신청 완료 2번', log.count(TG, DONE) === 2],
+      ['끝나면 사이트 탭 하나', (log.all('탭수')[0] || {}).text === '1'],
+    ],
+  },
+  {
+    name: 'book-max', title: '한 사이트 네 신청인에 함께 자리 → 셋까지 함께 입장하고, 넷째는 하나가 끝난 뒤에',
+    seat: FOUR_SEATS, openAt: 15, seconds: 115, on: answerByName(25), worker: tabsAt(100),
+    seed: { applicants: four, wishes: FOUR_SEATS.map((s, i) => wish(s.split('|')[0], s.split('|')[1], { id: `w${i}`, who: `a${i}` })) },
+    check: (log) => [
+      ['셋은 함께 입장', log.count('입장') === 4 && log.all('입장').slice(0, 3).every((e) => e.at < log.at(TG, DONE))],
+      ['넷째는 하나가 끝난 뒤에', log.at('입장', /B103/) > log.at(TG, DONE)],
+      ['다른 신청의 번호를 넣지 않음', log.count(TG, /맞지 않습니다/) === 0],
+      ['신청 완료 4번', log.count(TG, DONE) === 4],
+      ['끝나면 사이트 탭 하나', (log.all('탭수')[0] || {}).text === '1'],
+    ],
+  },
+  {
+    name: 'closed-booking', title: '답장을 기다리는 신청 탭을 사람이 닫음 → 감시하던 탭이 그 신청을 다시 시작',
+    openAt: 15, seconds: 70, worker: at(30, 'await chrome.tabs.remove(tabs[0].id);'),
+    on(api, e) {
+      if (e.kind !== TG) return;
+      if (ASK.test(e.text) && (api.asks = (api.asks || 0) + 1) === 2) setTimeout(() => api.say(api.otp), 2000);
+      if (DONE.test(e.text)) api.finish();
+    },
+    check: (log) => [['다시 입장', log.count('입장') === 2 && log.at('입장', /./, 30) < 45], ['닫힌 탭에 답장을 주지 않음', log.count(TG, /응답하지 않습니다/) === 0], done(log)],
+  },
+  {
+    name: 'same-person', title: '같은 신청인의 두 줄에 함께 자리 → 하나만 신청(다른 탭이 감시해도 그 사람은 고르지 않음)',
+    seat: ['B104|0930 연수', 'B101|0630 초급'], openAt: 15, seconds: 70, worker: at(55, showWish),
+    on: (api, e) => { if (e.kind === '목록') api.finish(); else if (e.kind === TG && ASK.test(e.text)) setTimeout(() => api.say(api.otp), 20000); },
+    seed: { wishes: [wish('B104', '0930 연수'), wish('B101', '0630 초급', { id: 'w2' })] },
+    check: (log) => {
+      const list = JSON.parse((log.all('목록')[0] || { text: '[]' }).text);
+      return [['입장은 1번', log.count('입장') === 1], ['그동안에도 감시', Math.max(...log.gaps('표', /./, 15, 40)) < 9],
+        ['둘째 줄은 대기로', (list.find((w) => w.id === 'w2') || {}).status === 'hold'], done(log)];
+    },
+  },
+];
+
+/** 두 사이트가 거의 함께 입장해 둘 다 인증번호를 기다림 */
+const together = (name, title, style, more = []) => ({
+  name, title, urls: [SITE_URL, BANDABI_URL], seat: ['B104|0930 연수', BANDABI_SEAT], openAt: 20, seconds: 120, on: answerEach(2, style), seed: bandabiSeed(),
+  check: (log) => [['오션 표를 받음', log.count('표', /^A150 /) > 3], ['반다비 표를 받음', log.count('표', /^A126 /) > 3],
+    ['두 곳 다 입장', log.count('입장', /^A150 B104 /) === 1 && log.count('입장', /^A126 B102 /) === 1],
+    ['다른 신청의 번호를 넣지 않음', log.count(TG, /맞지 않습니다/) === 0], ...more.map((f) => f(log)), ['신청 완료 2번', log.count(TG, DONE) === 2]],
+});
+const sites = [
+  {
+    name: 'bandabi-book', title: '반다비: 감시 · 입장 · 인증 · 저장(알림 앞에 [반다비])', urls: [BANDABI_URL], seat: BANDABI_SEAT, openAt: 15, seconds: 75, on: answer(2),
+    seed: { site: 'bandabi', wishes: [wish('B102', '0700초급', { id: 'b1', site: 'BANDABI' })], catalog: BANDABI_CATALOG },
+    check: (log) => [['반다비 표를 받음', log.count('표', /^A126 B10[23]/) > 0], ['반다비로 입장', log.count('입장', /^A126 B102 /) === 1],
+      ['반다비로 저장', log.count('예약저장', /^A126 B102 이름 있음 · 연락처 있음 → 1/) === 1], ['알림 앞에 [반다비]', log.all(TG, /자리 발견|신청 완료/).every((e) => /^\[반다비\] /.test(e.text))], done(log)],
+  },
+  together('two-sites', '오션 · 반다비를 함께 감시 → 둘 다 입장해 함께 기다리고, 물음 메시지에 「답장」한 번호를 그 신청에', 'reply'),
+  together('two-prefix', '둘 다 기다릴 때 앞에 사이트 이름을 붙인 번호(「반다비 123456」)를 그 사이트 신청에', 'prefix'),
+  together('two-plain', '둘 다 기다릴 때 표시 없는 번호 → 쓰지 않고 어느 신청인지 물음, 「답장」으로 다시 보내면 씀', 'plain',
+    [(log) => ['어느 것인지 한 번 물음', log.count(TG, /어느 것인지 모릅니다/) === 1]]),
+];
+
+export default [...speed, ...otp, ...stopping, ...failing, ...order, ...trouble, ...watch, ...telegram, ...sites, ...sameSite];

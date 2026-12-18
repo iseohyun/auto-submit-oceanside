@@ -1,16 +1,38 @@
 /*
- * 대시보드의 시작점과 「감시」: 켜고 끄기, 지금 진행, 간격 · 답장 대기, 흐름 시험.
- * 예약 사이트 탭 왼쪽 서랍(src/content/drawer.js)에 ?drawer=1 로 열리면 좁은 배치로 그린다. 새 탭으로도 열 수 있다.
+ * 대시보드의 시작점, 사이트 고르기와 「감시」: 켜고 끄기, 지금 진행, 간격 · 답장 대기, 흐름 시험.
+ * 예약 사이트 탭 왼쪽 서랍(src/content/drawer.js)에 ?drawer=1&site= 로 열리면 좁은 배치로 그린다. 새 탭으로도 열 수 있다.
+ * 감시 켜기 · 강습 목록 · 수강신청 목록은 사이트마다 따로이고, 간격 · 답장 대기 · 신청인 · 텔레그램은 모든 사이트가 함께 쓴다.
  * 다른 항목은 catalog.js(강습 목록) · wishes.js(수강신청) · seats.js(잔여석 현황) · csv.js(내보내기 · 불러오기) · telegram.js, 함께 쓰는 것은 common.js.
  */
 (function (OSU) {
   const { $, num, state, setIcon, stamp } = OSU;
   const NO_CATALOG = '먼저 강습 목록을 불러와 주세요(강습 목록 옆 새로고침 단추).';
 
-  const inDrawer = new URLSearchParams(location.search).has('drawer');
+  const { inDrawer } = OSU;
   document.body.classList.add(inDrawer ? 'in-drawer' : 'in-tab');
-  // 서랍을 쓰는 중이라고 사이트 탭에 알린다(그동안 그 탭을 저절로 새로 열지 않게)
-  if (inDrawer) ['pointerdown', 'keydown', 'dragend'].forEach((type) => document.addEventListener(type, () => parent.postMessage('os-drawer', new URL(OS.SITE_URL).origin), true));
+  // 서랍을 쓰는 중이라고 사이트 탭에 알린다(그동안 그 탭을 저절로 새로 열지 않게). 서랍이 열린 탭의 사이트는 바뀌지 않는다
+  const drawerOrigin = inDrawer && OS.SITES[OSU.site] && OS.SITES[OSU.site].origin;
+  if (drawerOrigin) ['pointerdown', 'keydown', 'dragend'].forEach((type) => document.addEventListener(type, () => parent.postMessage('os-drawer', drawerOrigin), true));
+
+  // ── 사이트 고르기: 사이트마다 감시 상태 점(켜짐 · 멈춤 · 꺼짐) ──
+  /** 그 사이트의 감시 상태: 'on' · 'stall' · 'off' */
+  const siteState = (site) => {
+    const on = !!(OSU.siteValue(site, 'settings') || {}).monitoring;
+    return !on ? 'off' : OSU.siteValue(site, 'stall') ? 'stall' : 'on';
+  };
+  const STATE_TEXT = { on: '감시 중', stall: '감시 멈춤', off: '감시 꺼짐' };
+  OSU.views.push((force) => {
+    OSU.paint($('sites'), OS.SITE_KEYS.map((site) => {
+      const st = siteState(site);
+      const cur = site === OSU.site;
+      return `<button type="button" class="site-btn${cur ? ' current' : ''}" data-site="${site}" aria-pressed="${cur}" title="${OS.SITES[site].name} · ${STATE_TEXT[st]}">`
+        + `<span class="dot ${st}"></span>${OSU.esc(OS.SITES[site].name)}</button>`;
+    }).join(''), force);
+  });
+  $('sites').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-site]');
+    if (b) OSU.setSite(b.dataset.site, !inDrawer);
+  });
   $('version').textContent = `v${chrome.runtime.getManifest().version}`;
 
   // 숫자 칸: [칸, 설정 이름, 기본값, 최소, 최대]
@@ -47,12 +69,32 @@
     $('progressText').hidden = !lines.length;
   });
 
+  // ── 진행 중인 신청(모든 사이트): 자리를 잡고 답장을 기다리는 신청 탭들. 서비스 워커가 적는다 ──
+  OSU.views.push(() => {
+    const list = (state.bookings || []).filter((b) => OS.SITES[b.site]);
+    const box = $('bookingList');
+    box.hidden = !list.length;
+    const waits = new Map((state.otpWaits || []).map((w) => [w.tabId, w]));
+    box.innerHTML = list.map((b) => {
+      const w = waits.get(b.tabId);
+      const when = w && w.until > Date.now() ? `인증번호 기다림 · ${OSU.hhmm(w.until)}까지` : `자리 잡음 · ${OSU.hhmm(b.at)}`;
+      return `<li><span class="label">${OSU.esc(OS.tagOf(b.site) + (b.label || ''))}</span><span class="when">${when}</span>`
+        + `${OSU.iconBtn('external', '그 탭 보기', `data-tab="${Number(b.tabId)}"`)}</li>`;
+    }).join('');
+  });
+  $('bookingList').onclick = async (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (!b) return;
+    const tab = await chrome.tabs.update(Number(b.dataset.tab), { active: true }).catch(() => null);
+    if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  };
+
   $('toggleMonitor').onclick = async () => {
     const on = !state.settings.monitoring;
     if (on && !(state.catalog && state.catalog.group)) { alert(NO_CATALOG); return; }
     if (!on && !(await OSU.mayStop(null, '감시를 끄면'))) return;
-    await OSU.saved(OSS.settings({ monitoring: on }));
-    if (on && !(await OSU.siteTab())) chrome.tabs.create({ url: OS.SITE_URL, active: false });
+    await OSU.saved(OSS.settings({ monitoring: on }, OSU.site));
+    if (on && !(await OSU.siteTab())) chrome.tabs.create({ url: OSU.siteInfo().url, active: false });
   };
 
   async function show(tab) {
@@ -61,7 +103,7 @@
   }
   $('openSite').onclick = async () => {
     const tab = await OSU.siteTab();
-    if (tab) show(tab); else chrome.tabs.create({ url: OS.SITE_URL });
+    if (tab) show(tab); else chrome.tabs.create({ url: OSU.siteInfo().url });
   };
 
   // 흐름 시험: 사이트 탭(감시 중인 탭 우선)에서 강습 표가 열리는 데까지 눌러 보인다. 신청은 하지 않는다

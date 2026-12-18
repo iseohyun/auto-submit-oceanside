@@ -1,31 +1,58 @@
 /*
- * 서비스 워커.
- *  - 감시를 맡을 사이트 탭(러너)을 하나만 정한다(탭이 여러 개여도 요청은 한 탭에서만). 그 탭이 닫히거나 다른 주소로 가거나
- *    잠들면 남은 사이트 탭이 이어받는다.
+ * 서비스 워커. 사이트(sites.js)마다 따로 한다.
+ *  - 사이트마다 감시를 맡을 사이트 탭(러너)을 하나만 정한다(탭이 여러 개여도 요청은 한 탭에서만). 그 탭이 닫히거나 다른 주소로 가거나
+ *    잠들면 남은 그 사이트 탭이 이어받는다.
  *  - 감시가 켜져 있는데 돌지 않으면 깨워 보고, 그래도 안 되면 대시보드 제목줄과 텔레그램으로 알린다(1분마다 확인).
  *    예약 화면이 열려 있지 않은 탭(사이트의 오류 화면 등)도 새로 연다.
  *  - 잔여석을 받아 바뀐 줄만 IndexedDB에 기록한다(그래프 · 엑셀 내보내기용). 출처: 감시(강습 표) · 화면(사이트에서 직접 검색) ·
  *    신청 확인(신청 직전 확인 요청의 Y/N). 표를 이어서 받은 구간도 함께 남긴다(보지 않은 시간을 그래프에서 비우려고).
- *  - 텔레그램: 알림을 보내고(못 보내면 대시보드에 까닭), 인증번호 답장을 기다려 사이트 탭에 넘긴다. 크롬이 워커를 껐다 켜도 이어서 듣는다.
- *  - 사이트 탭의 부탁을 받아 수강신청 목록 · 서랍 상태를 고친다(store.js).
- *  - 확장 아이콘: 예약 사이트 탭을 열고(없으면 새로) 왼쪽 서랍에 대시보드를 연다.
- * 저장(chrome.storage.local): settings, drawer, applicants, wishes, catalog, progress(사이트 탭이 남기는 진행 글),
+ *  - 텔레그램: 알림을 보내고(앞에 [오션] · [반다비], 못 보내면 대시보드에 까닭), 인증번호 답장을 기다려 사이트 탭에 넘긴다.
+ *    크롬이 워커를 껐다 켜도 이어서 듣는다.
+ *  - 사이트 탭의 부탁을 받아 수강신청 목록 · 서랍 상태를 고친다(store.js). 어느 사이트인지는 보낸 탭의 주소로 안다.
+ *  - 확장 아이콘: 대시보드에서 마지막으로 고른 사이트의 예약 탭을 열고(없으면 새로) 왼쪽 서랍에 대시보드를 연다.
+ *  - 켜질 때 예전 저장(사이트가 하나뿐이던 때)을 오션사이드 자리로 옮긴다(OSS.migrate). 다른 일은 그 뒤에 한다.
+ * 저장(chrome.storage.local) — 함께 쓰는 것: settings(간격 · 답장 대기 · 텔레그램 · 고른 사이트 …), drawer, applicants, tgError(텔레그램으로 보내거나 듣지 못한 까닭),
+ *   bookings(자리를 잡고 답장을 기다리는 신청 탭들. 확장을 새로 읽어도 남게 여기 둔다)
+ *   사이트마다(OS.k(사이트, 이름)): settings(감시 켜기 · 볼 줄), catalog, wishes, progress(사이트 탭이 남기는 진행 글),
  *   status(맡은 탭 · 마지막 확인 · 횟수 · 마지막 오류), latest(모집|상품|강습명마다 마지막 값), lastSeen(마지막으로 기록한 값),
- *   watching(지금 이어지는 감시 구간), stall(감시가 멈춘 까닭), tgError(텔레그램으로 보내거나 듣지 못한 까닭)
- * 저장(chrome.storage.session, 브라우저를 끄면 사라짐): otpWait(기다리는 답장), tgOffset(답장을 어디까지 읽었는가), misses(감시가 돌지 않은 것을 이어서 본 횟수)
+ *   watching(지금 이어지는 감시 구간), stall(감시가 멈춘 까닭)
+ * 저장(chrome.storage.session, 브라우저를 끄거나 확장을 새로 읽으면 사라짐): otpWaits(답장을 기다리는 신청들), tgOffset(답장을 어디까지 읽었는가),
+ *   openedTabs(감시를 넘겨받으려고 확장이 연 탭),
+ *   tgSentBy(신청 탭을 대신해 보낸 메시지 id → 탭, 답장을 어느 신청에 줄지 가르는 데 씀),
+ *   사이트마다 misses(감시가 돌지 않은 것을 이어서 본 횟수)
  */
-importScripts('src/shared/site.js', 'src/shared/store.js', 'src/shared/db.js');
+importScripts('src/shared/sites.js', 'src/shared/site.js', 'src/shared/store.js', 'src/shared/db.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const local = chrome.storage.local;
 const session = chrome.storage.session;
+const K = OS.k;
+
+// 예전 저장을 옮긴 뒤에 저장을 읽는다(옮기다 실패해도 일은 한다)
+const migrated = OSS.migrate().catch((e) => console.warn('[수강신청 도우미] 예전 저장을 옮기지 못했습니다', e));
+
+/** 그 사이트의 탭들. 같은 주소 모양의 다른 사이트(BANDABI2 등)는 뺀다 */
+async function siteTabs(site) {
+  const tabs = await chrome.tabs.query({ url: `${OS.SITES[site].base}*` });
+  return tabs.filter((t) => OS.siteOfUrl(t.url) === site);
+}
+/** 그 사이트의 값 하나 */
+const siteGet = async (site, name) => (await local.get(K(site, name)))[K(site, name)];
+/** 그 사이트의 설정(함께 쓰는 것 + 그 사이트 것) */
+async function siteSettings(site) {
+  const got = await local.get(['settings', K(site, 'settings')]);
+  return { ...got.settings, ...got[K(site, 'settings')] };
+}
 
 chrome.action.onClicked.addListener(async () => {
+  await migrated;
   await setDrawer({ open: true });
-  const tabs = await chrome.tabs.query({ url: OS.SITE_TABS });
-  const { status = {} } = await local.get('status');
+  const { settings = {} } = await local.get('settings');
+  const site = OS.SITES[settings.site] ? settings.site : OS.DEFAULT_SITE;
+  const tabs = await siteTabs(site);
+  const status = (await siteGet(site, 'status')) || {};
   const tab = tabs.find((t) => t.id === status.runnerTab) || tabs[0];
-  if (!tab) { await chrome.tabs.create({ url: OS.SITE_URL }); return; }
+  if (!tab) { await chrome.tabs.create({ url: OS.SITES[site].url }); return; }
   await chrome.tabs.update(tab.id, { active: true });
   await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
 });
@@ -36,9 +63,9 @@ const setDrawer = (patch) => OSS.update('drawer', ({ drawer = {} }) => ({ drawer
 // 크롬이 메모리 · 전원을 아끼려고 재운 탭(안의 스크립트가 돌지 않음). 재운 뒤에도 discarded 는 false 이고 status 만 unloaded 인 때가 있다
 const asleep = (t) => !!(t.discarded || t.frozen || t.status === 'unloaded');
 
-/** 그 탭이 아직 예약 사이트를 열고 깨어 있는가 */
-async function tabAlive(id) {
-  try { const t = await chrome.tabs.get(id); return (t.url || '').startsWith(OS.SITE_BASE) && !asleep(t); } catch { return false; }
+/** 그 탭이 아직 그 사이트를 열고 깨어 있는가 */
+async function tabAlive(site, id) {
+  try { const t = await chrome.tabs.get(id); return OS.siteOfUrl(t.url) === site && !asleep(t); } catch { return false; }
 }
 
 /** 사이트 탭에 묻고 답을 받는다. 탭이 없거나 5초 안에 답하지 않으면 null */
@@ -46,45 +73,143 @@ async function askTab(tabId, msg) {
   try { return (await Promise.race([chrome.tabs.sendMessage(tabId, msg), sleep(5000)])) || null; } catch { return null; }
 }
 
-let keptTab = null;   // 크롬이 메모리를 아끼려고 재우지 않게 해 둔 탭
+const keptTabs = new Set();   // 크롬이 메모리를 아끼려고 재우지 않게 해 둔 탭
 
-async function isRunner(tabId) {
-  const { status = {} } = await local.get('status');
+async function isRunner(site, tabId) {
+  if (bookings.delete(tabId)) await saveTabs();   // 신청 탭이 다시 묻는다 = 신청이 끝났거나 탭이 새로 읽혔다
+  const status = (await siteGet(site, 'status')) || {};
   if (status.runnerTab !== tabId) {
-    if (await tabAlive(status.runnerTab)) return false;
-    await patchStatus({ runnerTab: tabId });
+    if (status.runnerTab && !bookings.has(status.runnerTab) && await tabAlive(site, status.runnerTab)) return false;
+    await patchStatus(site, { runnerTab: tabId });
   }
-  if (keptTab !== tabId) {
-    keptTab = tabId;
+  if (!keptTabs.has(tabId)) {
+    keptTabs.add(tabId);
     chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
   }
+  if (!opened.has(tabId)) closeSpare(site, tabId);   // 사용자가 연 탭이 감시하면, 확장이 열어 놓고 쉬는 탭은 닫는다(기다리지 않음)
   return true;
 }
 
-/** status 는 워커만 고친다. 늘 serial 줄 안에서 부른다 */
-async function patchStatus(patch) {
-  const { status = {} } = await local.get('status');
-  await local.set({ status: { ...status, ...patch } });
+/** 사이트의 status 는 워커만 고친다. 늘 serial 줄 안에서 부른다 */
+async function patchStatus(site, patch) {
+  const status = (await siteGet(site, 'status')) || {};
+  await local.set({ [K(site, 'status')]: { ...status, ...patch } });
+}
+
+// ── 신청 탭 ────────────────────────────────────────────────
+// 자리를 잡은(입장한) 탭은 신청 탭이 되어 그 자리에서 답장을 기다리고, 감시는 같은 사이트의 다른 탭이 이어받는다(없으면 옆에 뒤로 새로 연다).
+// 미리 열어 둔 표에서 바로 고르는 것이 가장 빠르므로 신청은 감시하던 탭에서 시작하고, 자리를 잡은 뒤에 감시를 넘긴다.
+// 감시 탭은 바퀴마다 이 목록을 받아 신청 중인 신청인 · 강습은 고르지 않고, 사이트마다 OS.BOOK_MAX 개까지만 함께 신청한다(watch.js).
+// 신청이 끝나면: 확장이 연 탭은 10초 뒤 닫는다(실패로 끝났으면 화면을 볼 수 있게 남기고, 그 뒤로는 사용자가 연 탭처럼 둔다).
+// 사용자가 연 탭은 감시를 돌려받고, 확장이 열어 감시하던 탭이나 쉬던 탭은 닫는다(신청 중이거나 사람이 보는 중이면 둔다).
+// 신청 탭 목록은 storage.local 에 둔다: 확장을 새로 읽어도 옛 스크립트로 자리를 붙잡고 있는 탭의 신청인을 새 감시 탭이 다시 신청하지 않게.
+// 그 탭이 닫히거나 새로 읽히거나(hello) 다시 감시를 맡거나(isRunner), 워커가 켜질 때 그 탭이 없거나 브라우저를 새로 켜면 지운다
+const bookings = new Map();   // 탭 → { tabId, site, wishId, who: 신청인, label, place: 모집|상품분류|강습명, at }
+const opened = new Set();     // 확장이 연 사이트 탭(쉬게 되면 닫아도 되는 것). storage.session
+const closing = new Set();    // 결과를 보여 주고 닫을 탭
+const saveTabs = () => Promise.all([local.set({ bookings: [...bookings.values()] }), session.set({ openedTabs: [...opened] })]);
+/** 워커가 켜질 때: 지금 열려 있는 사이트 탭의 신청만 되살린다(브라우저를 다시 켜면 탭 번호가 바뀐다) */
+const tabsReady = Promise.all([local.get('bookings'), session.get('openedTabs')]).then(async ([l, s]) => {
+  const live = new Set((await Promise.all(OS.SITE_KEYS.map(siteTabs))).flat().map((t) => t.id));
+  const kept = (l.bookings || []).filter((b) => OS.SITES[b.site] && live.has(b.tabId));
+  kept.forEach((b) => bookings.set(b.tabId, b));
+  (s.openedTabs || []).forEach((id) => opened.add(id));
+  if (kept.length !== (l.bookings || []).length) await local.set({ bookings: kept });
+}).catch((e) => console.warn('[수강신청 도우미] 신청 탭 목록을 읽지 못했습니다', e));
+/** 감시 탭에 알려 줄 것: 그 사이트의 다른 탭에서 진행 중인 신청 */
+const othersOf = (site, tabId) => [...bookings.values()].filter((b) => b.site === site && b.tabId !== tabId)
+  .map(({ wishId, who, place }) => ({ wishId, who, place }));
+
+/** 입장: 이 탭은 신청 탭이 된다. 감시를 같은 사이트의 다른 탭에 넘기고(깨워서 바로 이어받게), 넘길 탭이 없으면 옆에 새로 연다 */
+async function entered(site, tab, { wishId, who, label, place }) {
+  bookings.set(tab.id, { tabId: tab.id, site, wishId, who, label, place, at: Date.now() });
+  await saveTabs();
+  await serial(async () => {
+    const status = (await siteGet(site, 'status')) || {};
+    if (status.runnerTab === tab.id) await patchStatus(site, { runnerTab: null });
+  });
+  const tabs = await siteTabs(site);
+  const spare = tabs.filter((t) => t.id !== tab.id && !bookings.has(t.id) && !asleep(t));
+  const woke = await Promise.all(spare.map((t) => askTab(t.id, { type: 'wake' })));
+  if (woke.some(Boolean)) return;
+  if (tabs.filter((t) => opened.has(t.id)).length > OS.BOOK_MAX) return;   // 잘못돼도 탭이 끝없이 늘지 않게
+  const t = await chrome.tabs.create({ url: OS.SITES[site].url, active: false, windowId: tab.windowId, index: tab.index + 1 }).catch(() => null);
+  if (!t) return;
+  opened.add(t.id);
+  await saveTabs();
+}
+
+/** 감시를 이어받은 다른 탭(깨어 있는 것)이 있는가 */
+async function otherRunner(site, tabId) {
+  const { runnerTab } = (await siteGet(site, 'status')) || {};
+  return runnerTab && runnerTab !== tabId && !bookings.has(runnerTab) && await tabAlive(site, runnerTab) ? runnerTab : null;
+}
+
+async function closeOurs(tabId) {
+  opened.delete(tabId);
+  await saveTabs();
+  await chrome.tabs.remove(tabId).catch(() => {});
+}
+
+/** 확장이 열어 놓고 쉬는 탭(신청 중도 감시 중도 아니고, 사람이 보거나 쓰는 중도 아닌 것)을 닫는다 */
+async function closeSpare(site, runner) {
+  const idle = (await siteTabs(site)).filter((t) => opened.has(t.id) && t.id !== runner && !bookings.has(t.id) && !t.active);
+  for (const t of idle) {
+    const pong = await askTab(t.id, { type: 'ping' });
+    if (pong && !pong.booking && !pong.busy) await closeOurs(t.id);
+  }
+}
+
+/** 신청이 끝남. keep: 실패로 끝나 화면을 남긴다, busy: 사람이 그 탭(화면 · 서랍)을 쓰는 중.
+ *  닫아도 되면 { close: true } — 탭이 10초 동안 알리고 closeTab 으로 부탁한다 */
+async function bookEnd(site, tab, { keep, busy }) {
+  if (bookings.delete(tab.id)) await saveTabs();
+  // 감시를 이어받은 탭이 없으면 이 탭이 다시 감시한다(묻고 바꾸는 사이에 다른 탭이 맡지 않게 한 줄에서)
+  const runner = await serial(async () => {
+    const other = await otherRunner(site, tab.id);
+    if (!other) await patchStatus(site, { runnerTab: tab.id });
+    return other;
+  });
+  if (!runner) return { close: false };
+  if (opened.has(tab.id)) {
+    opened.delete(tab.id);   // 닫거나, 실패로 남기면 그 뒤로는 사용자가 연 탭처럼 둔다
+    await saveTabs();
+    if (keep || busy) return { close: false };
+    closing.add(tab.id);
+    return { close: true };
+  }
+  if (opened.has(runner)) {   // 사용자가 연 탭이 감시를 돌려받고, 확장이 연 감시 탭은 닫는다
+    const pong = await askTab(runner, { type: 'ping' });
+    const back = pong && !pong.booking && !pong.busy && await serial(async () => {
+      const { runnerTab } = (await siteGet(site, 'status')) || {};
+      if (runnerTab !== runner) return false;
+      await patchStatus(site, { runnerTab: tab.id });
+      return true;
+    });
+    if (back) await closeOurs(runner);
+  }
+  return { close: false };
 }
 
 // ── 예약 화면이 없는 탭 ────────────────────────────────────
 // 사이트의 오류 화면이거나, 크롬이 재워 빈 화면만 남은 탭. 감시는 이어지지만 신청할 수 없으므로 사이트 탭이 바퀴마다 부탁하고 여기서 새로 연다.
 // 탭이 스스로 새로고침하지 않는 까닭: 재웠던 탭은 그러면 화면이 열려도 워커의 말(답장 등)이 닿지 않는다
 const LOST_LONG_MS = 5 * 60 * 1000;
-let lost = { since: 0, askedAt: 0, at: 0, told: '' };   // 없어진 때 · 마지막 부탁 · 마지막으로 새로 연 때 · 알린 것
+const lostBy = {};   // 사이트마다 { since: 없어진 때, askedAt: 마지막 부탁, at: 마지막으로 새로 연 때, told: 알린 것 }
 
 /** seat: 자리가 난 줄(없으면 ''). 새로 여는 간격은 1분(5분이 지나면 10분), 자리가 났으면 15초(5분이 지나면 1분) */
-async function reopen(tabId, seat) {
+async function reopen(site, tabId, seat) {
   const now = Date.now();
-  if (now - lost.askedAt > 2 * 60 * 1000) lost = { since: now, at: 0, told: '' };   // 그 사이에는 열려 있었다
+  const lost = lostBy[site] || (lostBy[site] = { since: 0, askedAt: 0, at: 0, told: '' });
+  if (now - lost.askedAt > 2 * 60 * 1000) Object.assign(lost, { since: now, at: 0, told: '' });   // 그 사이에는 열려 있었다
   lost.askedAt = now;
   const long = now - lost.since > LOST_LONG_MS;
   if (seat && lost.at && lost.told !== 'seat') {   // 한 번 새로 열어 봐도 그대로일 때만 알린다
     lost.told = 'seat';
-    tgSend(`🟢 자리 발견: ${seat}\n예약 화면이 열리지 않아 아직 신청하지 못했습니다. 계속 새로 열어 보고, 열리면 바로 신청합니다. 급하면 직접 신청해 주세요.`);
+    tgSend(`${OS.tagOf(site)}🟢 자리 발견: ${seat}\n예약 화면이 열리지 않아 아직 신청하지 못했습니다. 계속 새로 열어 보고, 열리면 바로 신청합니다. 급하면 직접 신청해 주세요.`);
   } else if (long && !lost.told) {
     lost.told = 'long';
-    tgSend('⚠️ 예약 화면이 5분 넘게 열리지 않습니다.\n감시는 이어지지만 자리가 나도 신청할 수 없습니다. 예약 사이트를 확인해 주세요.');
+    tgSend(`${OS.tagOf(site)}⚠️ 예약 화면이 5분 넘게 열리지 않습니다.\n감시는 이어지지만 자리가 나도 신청할 수 없습니다. 예약 사이트를 확인해 주세요.`);
   }
   if (now - lost.at < (seat ? (long ? 60 : 15) : (long ? 600 : 60)) * 1000) return;
   lost.at = now;
@@ -99,38 +224,51 @@ const STALL_CHECKS = 3;
 /** 강습 표를 이만큼 받지 못하면 감시가 이어지지 않은 것으로 본다(오류로 간격이 늘어도 기본 최대 60초라 넘지 않는다) */
 const gapLimit = (settings) => Math.max(90, (Number(settings.intervalSec) || 5) * 3) * 1000;
 
-/** 확인 알람은 감시가 켜져 있거나 텔레그램 답장을 기다리는 동안에만 둔다(꺼진 워커를 다시 켜는 일도 한다) */
+/** 감시가 켜진 사이트들 */
+async function monitoredSites() {
+  const got = await local.get(OS.SITE_KEYS.map((s) => K(s, 'settings')));
+  return OS.SITE_KEYS.filter((s) => (got[K(s, 'settings')] || {}).monitoring);
+}
+
+/** 확인 알람은 어느 사이트든 감시가 켜져 있거나 텔레그램 답장을 기다리는 동안에만 둔다(꺼진 워커를 다시 켜는 일도 한다) */
 async function syncWatch() {
+  await migrated;
   await otpReady;
-  const { settings = {}, stall } = await local.get(['settings', 'stall']);
+  const on = await monitoredSites();
   const alarm = await chrome.alarms.get(WATCH_ALARM);
-  if (settings.monitoring || otpWait) {
+  if (on.length || waits.size) {
     if (!alarm) await chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 1 });
   } else if (alarm) await chrome.alarms.clear(WATCH_ALARM);
-  if (!settings.monitoring) {
-    await session.remove('misses');
-    if (stall) await local.set({ stall: null });
+  for (const site of OS.SITE_KEYS.filter((s) => !on.includes(s))) {
+    await session.remove(K(site, 'misses'));
+    if (await siteGet(site, 'stall')) await local.set({ [K(site, 'stall')]: null });
   }
 }
 
-async function checkWatch() {
-  const { settings = {}, status = {}, stall, catalog } = await local.get(['settings', 'status', 'stall', 'catalog']);
+async function checkWatch(site) {
+  const settings = await siteSettings(site);
   if (!settings.monitoring) return;
-  const { misses = 0 } = await session.get('misses');
+  const n = (name) => K(site, name);
+  const got = await local.get([n('status'), n('stall'), n('catalog')]);
+  const status = got[n('status')] || {};
+  const stall = got[n('stall')];
+  const catalog = got[n('catalog')];
+  const misses = (await session.get(n('misses')))[n('misses')] || 0;
   const fresh = Date.now() - (status.lastPoll || 0) < gapLimit(settings);
-  const tabs = fresh ? [] : await chrome.tabs.query({ url: OS.SITE_TABS });
-  const tab = tabs.find((t) => t.id === status.runnerTab) || tabs[0];   // 맡은 탭이 없으면 열려 있는 사이트 탭의 상태를 본다
+  const tabs = fresh ? [] : await siteTabs(site);
+  await tabsReady;
+  const tab = tabs.find((t) => t.id === status.runnerTab) || tabs.find((t) => !bookings.has(t.id)) || tabs[0];   // 맡은 탭이 없으면 열려 있는 사이트 탭의 상태를 본다
   const pong = tab && !asleep(tab) ? await askTab(tab.id, { type: 'ping' }) : null;
   if (fresh || (pong && pong.booking)) {
-    if (misses) await session.set({ misses: 0 });
+    if (misses) await session.set({ [n('misses')]: 0 });
     return;
   }
-  const broken = !!tab && tab.title === new URL(OS.SITE_URL).host;   // 사이트에 연결하지 못한 크롬의 오류 화면(제목이 주소뿐이고 스크립트가 돌지 않는다)
+  const broken = !!tab && tab.title === new URL(OS.SITES[site].url).host;   // 사이트에 연결하지 못한 크롬의 오류 화면(제목이 주소뿐이고 스크립트가 돌지 않는다)
   // 답장을 기다리며 자리를 붙잡은 탭이 얼기만 했으면 새로 열지 않고 알리기만 한다(누르면 이어진다. 새로 열면 자리를 놓는다)
   await otpReady;
-  const held = !!tab && tab.frozen && !tab.discarded && tab.status !== 'unloaded' && !!otpWait && otpWait.tabId === tab.id;
+  const held = !!tab && tab.frozen && !tab.discarded && tab.status !== 'unloaded' && waits.has(tab.id);
   if (tab && !held && (asleep(tab) || broken)) await chrome.tabs.reload(tab.id).catch(() => {});
-  await session.set({ misses: misses + 1 });
+  await session.set({ [n('misses')]: misses + 1 });
   if (misses + 1 < STALL_CHECKS) return;
   const why = !tab ? '예약 사이트 탭이 닫혔거나 다른 주소로 갔습니다. 확장 아이콘을 누르면 다시 열립니다.'
     : asleep(tab) ? '크롬이 예약 사이트 탭을 재웠습니다. 그 탭을 한 번 눌러 주세요.'
@@ -141,17 +279,21 @@ async function checkWatch() {
     : '강습 표를 받지 못하고 있습니다. 예약 사이트 탭을 새로고침해 주세요.';
   // 알림은 한 번만. 보내지 못했으면(told: false) 1분 뒤 다시 보낸다. 대시보드의 까닭은 1분마다 지금 것으로 바꾼다
   const told = !!(stall && stall.told)
-    || await tgSend(`⏸ 감시가 멈췄습니다.\n${why}\n마지막 확인: ${status.lastPoll ? new Date(status.lastPoll).toLocaleString('ko-KR') : '없음'}`);
-  await local.set({ stall: { since: stall ? stall.since : status.lastPoll || Date.now(), why, told } });
+    || await tgSend(`${OS.tagOf(site)}⏸ 감시가 멈췄습니다.\n${why}\n마지막 확인: ${status.lastPoll ? new Date(status.lastPoll).toLocaleString('ko-KR') : '없음'}`);
+  await local.set({ [n('stall')]: { since: stall ? stall.since : status.lastPoll || Date.now(), why, told } });
 }
 
 chrome.alarms.onAlarm.addListener(async (a) => {
   if (a.name !== WATCH_ALARM) return;
-  await checkWatch();
+  await migrated;
+  for (const site of OS.SITE_KEYS) await checkWatch(site).catch((e) => console.warn(`[수강신청 도우미] ${site} 감시 확인 실패`, e));
   await syncWatch();
 });
-chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.settings) syncWatch(); });
-chrome.runtime.onStartup.addListener(() => {});   // 브라우저를 켜면 워커도 떠서 맨 아래 syncWatch() 가 돌게
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && Object.keys(ch).some((k) => k === 'settings' || k.endsWith('.settings'))) syncWatch();
+});
+// 브라우저를 켜면 워커도 떠서 맨 아래 syncWatch() 가 돈다. 탭 번호가 새로 매겨지므로 지난번 신청 탭 목록은 비운다
+chrome.runtime.onStartup.addListener(async () => { await tabsReady; if (bookings.size) { bookings.clear(); await saveTabs(); } });
 
 // ── 잔여석 기록 ────────────────────────────────────────────
 // 기록은 storage 를 읽고 고쳐 쓰므로 한 번에 하나씩(감시와 화면 기록이 겹쳐도 잃지 않게). 러너 정하기 · 기록 지우기도 같은 줄에 세운다
@@ -173,8 +315,15 @@ function extendSpans(watching, snap, gap) {
   return closed;
 }
 
-async function recordSnapshot(snap) {
-  const { settings = {}, lastSeen = {}, status = {}, latest, stall, watching = {} } = await local.get(['settings', 'lastSeen', 'status', 'latest', 'stall', 'watching']);
+async function recordSnapshot(site, snap) {
+  const n = (name) => K(site, name);
+  const got = await local.get(['settings', n('lastSeen'), n('status'), n('latest'), n('stall'), n('watching')]);
+  const settings = got.settings || {};
+  const lastSeen = got[n('lastSeen')] || {};
+  const status = got[n('status')] || {};
+  const latest = got[n('latest')];
+  const stall = got[n('stall')];
+  const watching = got[n('watching')] || {};
   const poll = snap.source === 'poll';
   const back = poll && stall;   // 멈췄던 감시가 다시 돈다
   const merged = {};
@@ -201,45 +350,48 @@ async function recordSnapshot(snap) {
   }
   const closed = extendSpans(watching, snap, gapLimit(settings));
   // 기록을 쌓지 못해도(디스크 부족 등) 감시 상태는 남긴다. 쌓지 못한 줄은 lastSeen 을 그대로 두어 다음에 다시 쌓는다
-  const saved = await saveRecords(changes, closed);
+  const saved = await saveRecords(site, changes, closed);
   await local.set({
-    ...(saved ? { lastSeen, watching } : {}),
-    latest: { t: snap.t, rows: Object.values(merged) },
-    ...(poll ? { status: { ...status, lastPoll: snap.t, polls: (status.polls || 0) + 1, lastError: null } } : {}),
-    ...(back ? { stall: null } : {}),
+    ...(saved ? { [n('lastSeen')]: lastSeen, [n('watching')]: watching } : {}),
+    [n('latest')]: { t: snap.t, rows: Object.values(merged) },
+    ...(poll ? { [n('status')]: { ...status, lastPoll: snap.t, polls: (status.polls || 0) + 1, lastError: null } } : {}),
+    ...(back ? { [n('stall')]: null } : {}),
   });
-  if (back && stall.told) tgSend('▶️ 감시가 다시 돌고 있습니다.');
+  if (back && stall.told) tgSend(`${OS.tagOf(site)}▶️ 감시가 다시 돌고 있습니다.`);
 }
 
-async function saveRecords(changes, spans = []) {
+async function saveRecords(site, changes, spans = []) {
   try {
-    if (changes.length) await OSDB.addChanges(changes);
-    if (spans.length) await OSDB.addSpans(spans);
+    if (changes.length) await OSDB.addChanges(site, changes);
+    if (spans.length) await OSDB.addSpans(site, spans);
     return true;
   } catch (e) {
-    console.warn('[오션사이드] 잔여석 기록을 쌓지 못했습니다', e);
+    console.warn(`[수강신청 도우미] ${site} 잔여석 기록을 쌓지 못했습니다`, e);
     return false;
   }
 }
 
 /** 신청 확인(Y/N). 값이 바뀔 때만 한 줄 기록한다 */
-async function recordLive(msg) {
-  const { lastSeen = {}, latest } = await local.get(['lastSeen', 'latest']);
+async function recordLive(site, msg) {
+  const n = (name) => K(site, name);
+  const got = await local.get([n('lastSeen'), n('latest')]);
+  const lastSeen = got[n('lastSeen')] || {};
+  const latest = got[n('latest')];
   const r = msg.row;
   const key = keyOf(r);
   const prev = lastSeen[key] || {};
-  const changed = prev.live !== msg.live && await saveRecords([{
+  const changed = prev.live !== msg.live && await saveRecords(site, [{
     t: msg.t, source: SOURCE.live, group: r.groupName, product: r.product, kind: r.kind, name: r.name,
     capacity: r.capacity, left: r.left, prevLeft: prev.left ?? null, live: msg.live, prevLive: prev.live ?? null,
   }]);
   if (changed) lastSeen[key] = { ...prev, live: msg.live };
   const rows = ((latest && latest.rows) || []).map((x) => (keyOf(x) === key ? { ...x, live: msg.live, liveAt: msg.t } : x));
-  await local.set({ ...(changed ? { lastSeen } : {}), latest: { t: (latest && latest.t) || msg.t, rows } });
+  await local.set({ ...(changed ? { [n('lastSeen')]: lastSeen } : {}), [n('latest')]: { t: (latest && latest.t) || msg.t, rows } });
 }
 
-async function clearRecords() {
-  await OSDB.clear();
-  await local.remove(['lastSeen', 'watching']);
+async function clearRecords(site) {
+  await OSDB.clear(site);
+  await local.remove([K(site, 'lastSeen'), K(site, 'watching')]);
 }
 
 // ── 텔레그램 ───────────────────────────────────────────────
@@ -277,105 +429,209 @@ async function noteTg(what, why) {
   else if (tgError && tgError.what === what) await local.set({ tgError: null });
 }
 
-/** 알림을 순서대로 보낸다. 잠깐 끊긴 것이면 두 번 더 해 본다. 보냈으면 true */
+/** 알림을 순서대로 보낸다. 잠깐 끊긴 것이면 두 번 더 해 본다. 보냈으면 텔레그램의 메시지({ message_id, date … }), 못 보냈으면 null.
+ *  from: 신청({ tabId, job })을 대신해 보낸 것이면 — 그 메시지에 단 답장을 그 신청에 준다 */
 let sending = Promise.resolve();
-const tgSend = (text) => (sending = sending.then(() => sendOne(text)).catch(() => false));
-async function sendOne(text) {
+const tgPost = (text, from) => (sending = sending.then(() => sendOne(text, from)).catch(() => null));
+/** 보냈으면 true */
+const tgSend = async (text, from) => !!(await tgPost(text, from));
+async function sendOne(text, from) {
   const tg = await telegramConf();
-  if (!tg) return false;
+  if (!tg) return null;
   for (let k = 0; ; k++) {
     try {
-      await tgCall(tg.token, 'sendMessage', { chat_id: tg.chatId, text });
+      const sent = (await tgCall(tg.token, 'sendMessage', { chat_id: tg.chatId, text })) || {};
       await noteTg('보내기', null);
-      return true;
+      if (from && from.tabId && sent.message_id) await rememberSent(sent.message_id, from);
+      return sent;
     } catch (e) {
       const refused = e.code >= 400 && e.code < 500 && e.code !== 429;   // 토큰 · 대화 ID 가 틀렸거나 봇을 막음: 다시 해도 같다
-      if (refused || k === 2) { await noteTg('보내기', e.message); return false; }
+      if (refused || k === 2) { await noteTg('보내기', e.message); return null; }
       await sleep(e.after ? Math.min(e.after, 20) * 1000 : [2000, 5000][k]);
     }
   }
 }
 
 /** 알린 것으로 적어 둔 실패(줄 id, 적은 때 at)를 보내지 못했으면 알리지 않은 것으로 고친다. 같은 까닭이 이어질 때 다시 알리게 */
-const untell = ({ id, at }) => OSS.wishes((list) => list.map((w) => (w.id === id && w.fail && w.fail.toldAt === at ? { ...w, fail: { ...w.fail, toldAt: 0 } } : w)));
+const untell = (site, { id, at }) => OSS.wishes(site, (list) => list.map((w) => (w.id === id && w.fail && w.fail.toldAt === at ? { ...w, fail: { ...w.fail, toldAt: 0 } } : w)));
 
-// 답장 기다리기. 6자리 숫자 → 인증번호(otp), 「다시」 → 인증번호 받기, 「취소」 → 이 신청 그만두기(otpCmd)
+// ── 답장 기다리기 ──────────────────────────────────────────
+// 6자리 숫자 → 인증번호(otp), 「다시」 → 인증번호 받기, 「취소」 → 이 신청 그만두기(otpCmd).
+// 여러 신청(사이트마다, 같은 사이트의 다른 신청인)이 함께 기다릴 수 있다. 텔레그램 답장을 듣는 것은 하나뿐이고(같은 봇을 둘이 들으면
+// 서로 끊는다 — 409), 온 답장을 어느 신청에 줄지 이렇게 가른다:
+//   1) 그 신청이 보낸 메시지(🎫 입장 · 🔐 인증번호 …)에 「답장」으로 단 것 → 그 신청
+//   2) 기다리는 신청 중 그 메시지 앞에 물은 것이 하나뿐 → 그 신청
+//   3) 여럿이면 앞에 붙인 사이트 이름(오션 · 반다비)이나 신청인 이름으로 가른다(「반다비 123456」)
+//   4) 그래도 가를 수 없으면 번호를 쓰지 않고 어느 신청인지 다시 보내 달라고 한다
+// 그 신청이 물은 뒤에 온 답장만 그 신청 것으로 본다(물은 메시지의 텔레그램 시각과 비교하므로 컴퓨터 시계와 상관없다).
 const RESEND_RE = /^\s*(다시|재전송|재발송|resend|again)(?![0-9A-Za-z])/i;   // 한글 뒤 \b 는 안 맞으므로 뒤에 영숫자만 없으면 된다
 const CANCEL_RE = /^\s*(취소|그만|중지|cancel|stop)(?![0-9A-Za-z])/i;
+const CODE_RE = /(?<!\d)(\d{6})(?!\d)/;
+const SENT_KEEP = 300;   // 신청 탭을 대신해 보낸 메시지를 이만큼 기억한다
 
-let otpWait = null;   // 지금 기다리는 물음 { tabId, until, offset }. 새로 묻거나 취소하면 앞의 것은 멈춘다
+/** 기다리는 신청들: 탭 → { tabId, site, job: 줄 id, label, who: 신청인, until, after: 이 텔레그램 시각(초) 뒤에 온 답장만,
+ *  busy: 넘겨 준 답장을 그 탭이 쓰는 중, held: 쓰는 중에 온 답장(그 탭이 다시 물으면 넘긴다) } */
+const waits = new Map();
+const sentBy = new Map();   // 메시지 id → { tabId, job }
+let tgOffset = 0;           // 답장을 어디까지 읽었는가(다음에 읽을 update_id)
+let listener = null;        // 듣는 바퀴(하나만)
 
-/** 텔레그램에 묻고 답장을 듣기 시작한다.
- *  text: 물을 글(null 이면 묻지 않고 듣기만), ttl: 기다리는 시간(ms), keep: 앞 물음 뒤에 온 답장부터 듣는다(아니면 지금부터 오는 것만) */
-async function askOtp(tabId, { text, ttl, keep }) {
+const saveWaits = () => session.set({ otpWaits: [...waits.values()], tgOffset });
+async function rememberSent(id, from) {
+  sentBy.set(id, from);
+  while (sentBy.size > SENT_KEEP) sentBy.delete(sentBy.keys().next().value);
+  await session.set({ tgSentBy: [...sentBy] });
+}
+
+/** 텔레그램에 묻고 답장을 듣는다(이미 듣고 있으면 그 바퀴가 이 신청 것도 가른다).
+ *  text: 물을 글, ttl: 기다리는 시간(ms), keep: 같은 신청의 두 번째 물음부터 — 앞 물음 뒤에 온 답장도 이 신청 것으로 본다 */
+async function askOtp(tabId, site, { text, ttl, keep, label = '', job = null }) {
   const tg = await telegramConf();
   if (!tg) return;
-  const wait = { tabId, until: Date.now() + ttl, offset: 0 };
-  otpWait = wait;
-  const { tgOffset = 0 } = await session.get('tgOffset');
-  if (keep && tgOffset) wait.offset = tgOffset;
-  else {
-    try {
-      const old = await tgCall(tg.token, 'getUpdates', { offset: -1, timeout: 0 });
-      if (old.length) wait.offset = old[old.length - 1].update_id + 1;
-    } catch { wait.offset = tgOffset; }   // 텔레그램이 답하지 않으면 지난번에 읽은 곳 다음부터 듣는다(지난 신청의 답장을 다시 읽지 않게)
-  }
-  if (text) await tgSend(text);
-  if (otpWait !== wait) return;   // 묻는 사이에 새로 물었거나 취소됐다
-  await session.set({ otpWait: wait, tgOffset: wait.offset });
+  const prev = keep ? waits.get(tabId) : null;
+  const wait = {
+    tabId, site, job, label, who: label.split(' · ')[0], until: Date.now() + ttl,
+    after: prev ? prev.after : 0, busy: false, held: prev ? prev.held : [],
+  };
+  waits.set(tabId, wait);
+  if (!listener) await skipOld(tg);   // 아무도 듣지 않던 동안 쌓인 것(지난 신청의 답장)은 읽지 않는다
+  const many = waits.size > 1 ? `\n※ 지금 인증번호를 기다리는 신청이 ${waits.size}개입니다. 이 메시지를 길게 눌러 「답장」으로 보내 주세요.` : '';
+  const sent = text ? await tgPost(`${OS.tagOf(site)}${text}${many}`, { tabId, job }) : null;
+  if (waits.get(tabId) !== wait) return;   // 묻는 사이에 새로 물었거나 끝났다
+  if (!wait.after && sent && sent.date) wait.after = sent.date;
+  await saveWaits();
   syncWatch();
-  await listenOtp(wait);
+  const next = wait.held.shift();   // 앞 답장을 쓰는 동안 온 답장
+  if (next) await hand(wait, next);
+  listen();
 }
 
-async function endOtp() {
-  if (otpWait && otpWait.offset) await session.set({ tgOffset: otpWait.offset });
-  otpWait = null;
-  await session.remove('otpWait');
+/** 쌓여 있던 것을 건너뛴다. 듣는 바퀴가 없을 때만 부른다(듣는 중에 부르면 텔레그램이 듣던 것을 끊는다) */
+async function skipOld(tg) {
+  try {
+    const old = await tgCall(tg.token, 'getUpdates', { offset: -1, timeout: 0 });
+    if (old.length) tgOffset = Math.max(tgOffset, old[old.length - 1].update_id + 1);
+  } catch { /* 텔레그램이 답하지 않으면 지난번에 읽은 곳 다음부터 듣는다 */ }
 }
 
-/** 답장이 올 때까지 듣고, 오면 사이트 탭에 넘긴 뒤 어떻게 됐는지 답한다 */
-async function listenOtp(wait) {
-  while (otpWait === wait && Date.now() < wait.until) {
+/** 그 탭의 기다림을 끝낸다(결과가 나왔거나 그만둠 · 탭이 닫힘) */
+async function endOtp(tabId) {
+  if (!waits.delete(tabId)) return;
+  await saveWaits();
+}
+
+function listen() {
+  if (listener || !waits.size) return;
+  listener = listenLoop().catch((e) => console.warn('[수강신청 도우미] 답장 듣기가 멈췄습니다', e)).finally(() => { listener = null; if (waits.size) listen(); });
+}
+
+/** 기다리는 신청이 있는 동안 답장을 듣고, 오면 가른다 */
+async function listenLoop() {
+  while (waits.size) {
+    const now = Date.now();
+    for (const w of [...waits.values()]) if (w.until <= now) waits.delete(w.tabId);   // 시간이 다 됨(그 탭이 스스로 자리를 놓는다)
+    if (!waits.size) { await saveWaits(); break; }
     // 크롬은 30초 동안 확장 이벤트 · API 호출이 없으면 워커를 끈다(fetch 로 기다리는 것은 치지 않음).
     // 바퀴(최대 20초)마다 저장소를 읽는 이 호출이 워커를 켜 둔다
     const tg = await telegramConf();
     if (!tg) break;
     let updates;
     try {
-      const timeout = Math.max(1, Math.min(20, Math.floor((wait.until - Date.now()) / 1000)));
-      updates = await tgCall(tg.token, 'getUpdates', { offset: wait.offset, timeout, allowed_updates: ['message'] }, (timeout + 10) * 1000);
+      const last = Math.max(...[...waits.values()].map((w) => w.until));
+      const timeout = Math.max(1, Math.min(20, Math.floor((last - now) / 1000)));
+      updates = await tgCall(tg.token, 'getUpdates', { offset: tgOffset, timeout, allowed_updates: ['message'] }, (timeout + 10) * 1000);
       await noteTg('답장 듣기', null);
     } catch (e) {
-      if (otpWait !== wait) return;   // 새로 물으면 텔레그램이 앞에 듣던 것을 끊는다(409)
       if (e.code) await noteTg('답장 듣기', e.code === 409 ? '같은 봇을 다른 프로그램이 함께 쓰고 있음(답장을 서로 가져감)' : e.message);
       await sleep(2000);
       continue;
     }
     for (const u of updates) {
-      wait.offset = u.update_id + 1;
+      tgOffset = Math.max(tgOffset, u.update_id + 1);
+      await session.set({ tgOffset });
       const m = u.message;
-      if (!m || String(m.chat.id) !== String(tg.chatId)) continue;
-      const text = String(m.text || '');
-      const cmd = RESEND_RE.test(text) ? 'resend' : CANCEL_RE.test(text) ? 'cancel' : null;
-      const code = text.match(/(?<!\d)(\d{6})(?!\d)/);
-      if (otpWait !== wait || !(cmd || code)) continue;
-      await endOtp();
-      if (cmd === 'resend') await tgSend('알겠습니다.');   // 새 번호나 받지 못하는 까닭은 사이트 탭이 이어서 알린다
-      const res = await askTab(wait.tabId, cmd ? { type: 'otpCmd', cmd } : { type: 'otp', code: code[1] });
-      if (!res) await tgSend('예약 사이트 탭이 응답하지 않습니다. 컴퓨터에서 그 탭을 확인해 주세요.');
-      else if (res.state === 'idle') await tgSend('지금은 답장을 기다리는 신청이 없습니다.');
-      else if (res.state === 'ok' && !cmd) await tgSend('받았습니다. 입력합니다.');
-      return;
+      if (m && String(m.chat.id) === String(tg.chatId)) await route(m);
     }
   }
-  if (otpWait === wait) await endOtp();
+}
+
+/** 앞에 붙인 「반다비」 · 「홍길동」 같은 말을 떼어 낸 글과, 그 말에 모두 맞는 신청들(붙인 말이 없으면 빈 목록) */
+function addressed(text, list) {
+  const keys = (w) => [OS.SITES[w.site].name, OS.SITES[w.site].tag, w.who].filter(Boolean);
+  const words = [...new Set(list.flatMap(keys))].sort((x, y) => y.length - x.length);   // 「오션사이드」를 「오션」보다 먼저
+  let body = text.trim();
+  let picked = list;
+  let any = false;
+  for (;;) {   // 「반다비 홍길동 123456」처럼 여럿이어도
+    const word = words.find((wd) => body.startsWith(wd) || body.startsWith(`[${wd}]`));
+    if (!word) break;
+    body = body.slice(body.startsWith('[') ? word.length + 2 : word.length).replace(/^\s*[:·,]?\s*/, '');
+    picked = picked.filter((w) => keys(w).includes(word));
+    any = true;
+  }
+  return { body, any, picked: any ? picked : [] };
+}
+
+/** 답장 하나를 어느 신청에 줄지 정해 넘긴다 */
+async function route(m) {
+  const open = [...waits.values()];
+  if (!open.length) return;
+  const text = String(m.text || '');
+  const { body, any, picked } = addressed(text, open);
+  const cmd = RESEND_RE.test(body) ? 'resend' : CANCEL_RE.test(body) ? 'cancel' : null;
+  const code = (body.match(CODE_RE) || [])[1];
+  if (!cmd && !code) return;
+  const reply = m.reply_to_message && m.reply_to_message.message_id;
+  const which = (list) => tgSend(`❓ 인증번호를 기다리는 신청이 ${list.length}개라 어느 것인지 모릅니다. 보낸 답장은 쓰지 않았습니다.\n`
+    + '그 신청의 🔐 메시지를 길게 눌러 「답장」으로 보내거나, 앞에 사이트 · 이름을 붙여 보내 주세요(예: 「반다비 123456」).\n'
+    + list.map((w) => `· ${OS.tagOf(w.site)}${w.label}`).join('\n'));
+  let target = null;
+  if (reply && sentBy.has(reply)) {   // 그 신청의 메시지에 단 답장
+    const from = sentBy.get(reply);
+    target = waits.get(from.tabId);
+    if (target && from.job && target.job && from.job !== target.job) target = null;   // 같은 탭의 앞 신청 메시지
+    if (!target) { await tgSend('그 메시지의 신청은 지금 답장을 기다리지 않습니다.'); return; }
+  } else {
+    const asked = open.filter((w) => !m.date || !w.after || m.date >= w.after);   // 그 신청이 물은 뒤에 온 것
+    if (any) {   // 사이트 · 이름을 붙였으면 그 신청에만
+      const named = picked.filter((w) => asked.includes(w));
+      target = named.length === 1 ? named[0] : null;
+      if (!target) { await (named.length > 1 ? which(named) : tgSend('그 신청은 지금 인증번호를 기다리지 않습니다.')); return; }
+    } else {
+      target = asked.length === 1 ? asked[0] : null;
+      if (!target) { if (asked.length > 1) await which(asked); return; }
+    }
+  }
+  if (target.busy) { target.held.push({ cmd, code }); await saveWaits(); return; }   // 앞 답장을 쓰는 중 — 다시 물으면 넘긴다
+  await hand(target, { cmd, code });
+}
+
+/** 답장을 그 신청의 탭에 넘기고 어떻게 됐는지 알린다 */
+async function hand(wait, { cmd, code }) {
+  wait.busy = true;
+  await saveWaits();
+  const tag = OS.tagOf(wait.site);
+  if (cmd === 'resend') await tgSend(`${tag}알겠습니다.`, wait);   // 새 번호나 받지 못하는 까닭은 사이트 탭이 이어서 알린다
+  const res = await askTab(wait.tabId, cmd ? { type: 'otpCmd', cmd } : { type: 'otp', code });
+  if (!res || res.state === 'idle') await endOtp(wait.tabId);
+  if (!res) await tgSend(`${tag}예약 사이트 탭이 응답하지 않습니다. 컴퓨터에서 그 탭을 확인해 주세요.`);
+  else if (res.state === 'idle') await tgSend(`${tag}지금은 답장을 기다리는 신청이 없습니다.`);
+  else if (res.state === 'ok' && !cmd) await tgSend(`${tag}받았습니다. 입력합니다.${waits.size > 1 ? `\n${wait.label}` : ''}`, wait);
 }
 
 // 크롬이 워커를 껐다 다시 켰으면 기다리던 답장을 이어서 듣는다(그 사이에 온 답장도 텔레그램에 남아 있다)
-const otpReady = session.get('otpWait').then(({ otpWait: saved }) => {
-  if (!saved || saved.until < Date.now()) return;
-  otpWait = saved;
-  listenOtp(saved);
+const otpReady = session.get(['otpWaits', 'tgOffset', 'tgSentBy']).then((got) => {
+  tgOffset = got.tgOffset || 0;
+  (got.tgSentBy || []).forEach(([id, from]) => sentBy.set(id, from));
+  (got.otpWaits || []).filter((w) => w.until > Date.now()).forEach((w) => waits.set(w.tabId, { ...w, busy: false }));
+  listen();
+});
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await otpReady;
+  await endOtp(tabId);
+  await tabsReady;
+  closing.delete(tabId);
+  if (bookings.delete(tabId) | opened.delete(tabId)) await saveTabs();
 });
 
 /** 봇에게 말을 건 대화들. 같은 대화는 한 번만, 최근 것부터 */
@@ -388,26 +644,37 @@ async function findChats(token) {
 }
 
 // ── 메시지 ─────────────────────────────────────────────────
+// 사이트 탭이 보낸 것은 그 탭 주소로 사이트를 안다. 대시보드는 msg.site 로 알려 준다
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab && sender.tab.id;
+  const site = OS.SITES[msg.site] ? msg.site : sender.tab ? OS.siteOfUrl(sender.tab.url) : null;
+  const need = () => { if (!site) throw new Error('어느 사이트의 부탁인지 모릅니다'); return site; };
   (async () => {
+    await migrated;
+    await tabsReady;
     switch (msg.type) {
-      case 'isRunner': return { runner: await serial(() => isRunner(tabId)) };
-      case 'reopen': await reopen(tabId, msg.seat); return { ok: true };
-      case 'snapshot': await serial(() => recordSnapshot(msg.snap)); return { ok: true };
-      case 'live': await serial(() => recordLive(msg)); return { ok: true };
-      case 'pollError': await serial(() => patchStatus({ lastError: msg.error, lastErrorAt: Date.now() })); return { ok: true };
-      case 'clearRecords': await serial(clearRecords); return { ok: true };
-      case 'patchWish': await OSS.patchWish(msg.id, msg.patch, msg.others); return { ok: true };
+      case 'hello': if (bookings.delete(tabId)) await saveTabs(); return { ok: true };   // 새로 읽힌 탭: 그 탭에서 하던 신청은 끝났다
+      case 'isRunner': return { runner: await serial(() => isRunner(need(), tabId)), others: othersOf(need(), tabId) };
+      case 'entered': await entered(need(), sender.tab, msg); return { ok: true };
+      case 'bookEnd': return bookEnd(need(), sender.tab, msg);
+      case 'closeTab':   // 신청을 마친, 확장이 연 탭만. 다른 탭이 감시하고 있을 때만
+        if (closing.delete(tabId) && !bookings.has(tabId) && await otherRunner(need(), tabId)) await chrome.tabs.remove(tabId).catch(() => {});
+        return { ok: true };
+      case 'reopen': await reopen(need(), tabId, msg.seat); return { ok: true };
+      case 'snapshot': await serial(() => recordSnapshot(need(), msg.snap)); return { ok: true };
+      case 'live': await serial(() => recordLive(need(), msg)); return { ok: true };
+      case 'pollError': await serial(() => patchStatus(need(), { lastError: msg.error, lastErrorAt: Date.now() })); return { ok: true };
+      case 'clearRecords': await serial(() => clearRecords(need())); return { ok: true };
+      case 'patchWish': await OSS.patchWish(need(), msg.id, msg.patch, msg.others); return { ok: true };
       case 'drawer': await setDrawer(msg.patch); return { ok: true };
       case 'notify': {
-        const ok = await tgSend(msg.text);
-        if (!ok && msg.told) await untell(msg.told);
+        const ok = await tgSend(`${OS.tagOf(site)}${msg.text}`, tabId && { tabId, job: msg.job || null });
+        if (!ok && msg.told) await untell(need(), msg.told);
         return { ok };
       }
-      case 'waitOtp': await otpReady; askOtp(tabId, msg); return { ok: true, telegram: !!(await telegramConf()) };
-      case 'cancelOtp': await otpReady; await endOtp(); return { ok: true };
-      case 'tgTest': return { ok: await tgSend('✅ 오션사이드 수강신청 도우미 시험 메시지입니다.') };
+      case 'waitOtp': await otpReady; askOtp(tabId, need(), msg); return { ok: true, telegram: !!(await telegramConf()) };
+      case 'cancelOtp': await otpReady; await endOtp(tabId); return { ok: true };
+      case 'tgTest': return { ok: await tgSend('✅ 수강신청 도우미 시험 메시지입니다.') };
       case 'tgFindChat': return { ok: true, chats: await findChats(msg.token) };
       default: return { ok: false, error: '모르는 요청' };
     }
@@ -415,5 +682,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
-OSS.migrate();
-syncWatch();   // 워커가 켜질 때마다 확인 알람이 있는지 본다
+syncWatch();   // 워커가 켜질 때마다 확인 알람이 있는지 본다(예전 저장을 옮긴 뒤)

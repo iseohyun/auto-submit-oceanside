@@ -1,19 +1,16 @@
 /*
- * 오션사이드 예약 사이트(reserv.tfunkorea.co.kr)와 주고받는 부분과, 강습 목록 · 희망 강습을 읽는 규칙.
+ * 티펀코리아 예약 사이트(reserv.tfunkorea.co.kr)와 주고받는 부분과, 강습 목록 · 희망 강습을 읽는 규칙.
  * 콘텐츠 스크립트 · 대시보드 · 서비스 워커가 함께 쓴다(표 읽기는 DOMParser 가 있는 앞의 둘만 부른다).
  * 사이트가 화면을 그릴 때 부르는 요청을 그대로 쓴다: 모집 분류 → 상품분류 → 강습 표.
+ * 요청과 이름 줄이기는 OS.useSite 로 정한 사이트(sites.js)를 따른다. 사이트 탭은 제 사이트로, 대시보드는 고른 사이트로 정한다.
+ * 보는 사이트를 바꿀 수 있는 대시보드는 요청을 시작할 때 OS.api(사이트) 로 사이트를 정해 둔다(도중에 바꿔도 다른 사이트로 묻지 않게).
  */
 var OS = globalThis.OS || (globalThis.OS = {});
 (function (OS) {
-  const ORIGIN = 'https://reserv.tfunkorea.co.kr';
-  const COMPANY = 'OCEANSIDE';
-  const PATH = 'oceanside';
-
-  OS.SITE_BASE = `${ORIGIN}/sale/siteDetail/${COMPANY}`;
-  OS.SITE_URL = `${OS.SITE_BASE}?indivimall=${PATH}`;
-  OS.SITE_TABS = `${OS.SITE_BASE}*`;   // chrome.tabs.query 에 쓰는 주소 모양
-
-  const jsp = (name) => `t-fun/sale/indivimall/${PATH}/ajax/${name}`;
+  let cur = null;   // 지금 사이트(sites.js 의 OS.SITES 하나)
+  /** 요청 · 이름 줄이기에 쓸 사이트를 정한다 */
+  OS.useSite = (key) => { cur = OS.SITES[key] || null; OS.cur = cur; return cur; };
+  const site = () => { if (!cur) throw new Error('어느 사이트인지 정하지 않았습니다'); return cur; };
 
   // ── 요청 ──────────────────────────────────────────────────
   // 답이 없는 요청은 끊는다(끊지 않으면 그 요청에 붙잡혀 감시가 멈춘다). 사이트의 평소 응답은 0.1초 안팎이다.
@@ -23,12 +20,12 @@ var OS = globalThis.OS || (globalThis.OS = {});
   let limit = LIMIT_MS;
 
   /** wait: 이 요청만 따로 정한 시간 제한(ms). 시간 초과면 오류에 timeout: true 가 붙는다 */
-  async function post(path, data, wait) {
+  async function post(url, data, wait) {
     const ms = wait || limit;
     const signal = AbortSignal.timeout(ms);
     const t0 = Date.now();
     try {
-      const res = await fetch(ORIGIN + path, {
+      const res = await fetch(url, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -65,66 +62,79 @@ var OS = globalThis.OS || (globalThis.OS = {});
     return { from: `${year}${arr[0]}01`, to: `${year}${last}${end}` };
   }
 
-  /** 모집 분류 목록. 예: 2027년 1분기 성인, 실버, 아쿠아, 자유수영 회원모집 */
-  OS.listGroups = async function () {
-    const doc = parse(await post('/company/selectProductGroupList', {
-      jsp: jsp('tfun-sale-productGroupListAjax'),
-      companyCode: COMPANY,
-    }));
-    return [...doc.querySelectorAll('[onclick*="productGroupCard"]')]
-      .map((el) => {
-        // cooldownClick(this, 'A150', 'productGroupCard', '', '이름', '', '', '01,02,03', '2027')
-        const q = quoted(el.getAttribute('onclick'));
-        const range = dateRange(q[6], q[7]);
-        return range && { code: q[0], name: q[3], from: range.from, to: range.to };
-      })
-      .filter(Boolean);
-  };
+  /** 그 사이트에 묻는 요청들 { listGroups, listProducts, classesHtml, liveAvailable } */
+  OS.api = function (key) {
+    const s = OS.SITES[key];
+    if (!s) throw new Error(`모르는 사이트: ${key}`);
+    const jsp = (name) => `t-fun/sale/indivimall/${s.path}/ajax/${name}`;
+    const call = (path, data, wait) => post(s.origin + path, data, wait);
+    return {
+      /** 모집 분류 목록. 예: 2027년 1분기 성인, 실버, 아쿠아, 자유수영 회원모집 */
+      async listGroups() {
+        const doc = parse(await call('/company/selectProductGroupList', {
+          jsp: jsp('tfun-sale-productGroupListAjax'),
+          companyCode: s.company,
+        }));
+        return [...doc.querySelectorAll('[onclick*="productGroupCard"]')]
+          .map((el) => {
+            // cooldownClick(this, 'A150', 'productGroupCard', '', '이름', '', '', '01,02,03', '2027')
+            const q = quoted(el.getAttribute('onclick'));
+            const range = dateRange(q[6], q[7]);
+            return range && { code: q[0], name: q[3], from: range.from, to: range.to };
+          })
+          .filter(Boolean);
+      },
 
-  /** 상품분류 목록. 예: 성인강습(초급) / 성인강습(고급) / 자유수영 */
-  OS.listProducts = async function (group) {
-    const doc = parse(await post('/company/selectProductList', {
-      jsp: jsp('tfun-sale-productListAjax'),
-      companyCode: COMPANY,
-      productGroupCode: group.code,
-    }));
-    return [...doc.querySelectorAll('[onclick*="productCard"]')]
-      .map((el) => {
-        // fn_productClick.fn_cardStyle('B101', 'productCard', 'N', '성인강습(초급)', ...)
-        const q = quoted(el.getAttribute('onclick'));
-        const name = q[3];
-        const sub = text(el).replace(name, '').trim();
-        return q[0] && { code: q[0], name, sub };
-      })
-      .filter(Boolean);
-  };
+      /** 상품분류 목록. 예: 성인강습(초급) / 성인강습(고급) / 자유수영 */
+      async listProducts(group) {
+        const doc = parse(await call('/company/selectProductList', {
+          jsp: jsp('tfun-sale-productListAjax'),
+          companyCode: s.company,
+          productGroupCode: group.code,
+        }));
+        return [...doc.querySelectorAll('[onclick*="productCard"]')]
+          .map((el) => {
+            // fn_productClick.fn_cardStyle('B101', 'productCard', 'N', '성인강습(초급)', ...)
+            const q = quoted(el.getAttribute('onclick'));
+            const name = q[3];
+            const sub = text(el).replace(name, '').trim();
+            return q[0] && { code: q[0], name, sub };
+          })
+          .filter(Boolean);
+      },
 
-  /** 강습 표 HTML 그대로(사이트가 화면에 넣는 것과 같은 응답). 점검 안내처럼 표가 아닌 화면이 오면 오류로 본다(감시한 것으로 치지 않게) */
-  OS.classesHtml = async function (group, productCode, wait) {
-    const html = await post('/company/selectSubProductListForClassLimit', {
-      jsp: jsp('tfun-sale-productSubListAjax'),
-      companyCode: COMPANY,
-      productGroupCode: group.code,
-      productCode,
-      validDateFrom: group.from,
-      validDateTo: group.to,
-      bundleFlag: 'N',
-    }, wait);
-    if (!html.includes(HEAD) && !OS.parseClasses(html).length) throw new Error('강습 표가 아닌 화면이 옴(점검 중일 수 있음)');
-    return html;
-  };
+      /** 강습 표 HTML 그대로(사이트가 화면에 넣는 것과 같은 응답). 점검 안내처럼 표가 아닌 화면이 오면 오류로 본다(감시한 것으로 치지 않게) */
+      async classesHtml(group, productCode, wait) {
+        const html = await call('/company/selectSubProductListForClassLimit', {
+          jsp: jsp('tfun-sale-productSubListAjax'),
+          companyCode: s.company,
+          productGroupCode: group.code,
+          productCode,
+          validDateFrom: group.from,
+          validDateTo: group.to,
+          bundleFlag: 'N',
+        }, wait);
+        if (!html.includes(HEAD) && !OS.parseClasses(html).length) throw new Error('강습 표가 아닌 화면이 옴(점검 중일 수 있음)');
+        return html;
+      },
 
-  /**
-   * 신청 확인: 사이트가 「예약하기」 직전에 묻는 요청으로, 신청 진행 중인 사람까지 셈해 지금 신청할 수 있는지(Y/N)를 받는다.
-   * 표의 잔여와 다를 수 있다(다른 사람이 인증 중이면 표에는 자리가 있어도 N). 권종코드(row.sub)가 있는 줄만 물을 수 있다.
-   */
-  OS.liveAvailable = async function (group, productCode, sub, wait) {
-    const body = await post('/company/selectAvailableCntForEducationReserve', {
-      companyCode: COMPANY, subCompanyCode: `${COMPANY}_0`, productGroupCode: group.code, productCode,
-      subProductCode: sub, checkInDate: group.from, checkOutDate: group.to,
-    }, wait);
-    return OS.readYN(body);
+      /**
+       * 신청 확인: 사이트가 「예약하기」 직전에 묻는 요청으로, 신청 진행 중인 사람까지 셈해 지금 신청할 수 있는지(Y/N)를 받는다.
+       * 표의 잔여와 다를 수 있다(다른 사람이 인증 중이면 표에는 자리가 있어도 N). 권종코드(row.sub)가 있는 줄만 물을 수 있다.
+       */
+      async liveAvailable(group, productCode, sub, wait) {
+        const body = await call('/company/selectAvailableCntForEducationReserve', {
+          companyCode: s.company, subCompanyCode: `${s.company}_0`, productGroupCode: group.code, productCode,
+          subProductCode: sub, checkInDate: group.from, checkOutDate: group.to,
+        }, wait);
+        return OS.readYN(body);
+      },
+    };
   };
+  // 사이트 탭은 제 사이트(OS.useSite)로 묻는다: OS.listGroups() …
+  ['listGroups', 'listProducts', 'classesHtml', 'liveAvailable'].forEach((name) => {
+    OS[name] = (...a) => OS.api(site().key)[name](...a);
+  });
   /** 신청 확인 응답 글 → 'Y' · 'N' · null(읽을 수 없음) */
   OS.readYN = (body) => { try { const yn = JSON.parse(body).availableYN; return yn === 'Y' || yn === 'N' ? yn : null; } catch { return null; } };
 
@@ -172,15 +182,13 @@ var OS = globalThis.OS || (globalThis.OS = {});
   OS.rowKey = (groupCode, productCode, name) => `${groupCode}|${productCode}|${name}`;
 
   // ── 이름 줄이기 ───────────────────────────────────────────
-  /** 「2027년 1분기(1~3월) 어린이 회원모집」 → 「1분기(1~3월) 어린이」 */
-  OS.shortGroup = (name) => String(name || '').replace(/\s*회원모집$/, '').replace(/^\d{4}년\s*/, '');
+  /** 「2027년 1분기(1~3월) 어린이 회원모집」 → 「1분기(1~3월) 어린이」, 「수영강습(2027년 1분기)」 → 「수영강습(1분기)」 */
+  OS.shortGroup = (name) => String(name || '').replace(/\s*회원모집$/, '').replace(/(^|\()\d{4}년\s*/, '$1');
 
-  /** 상품분류 이름을 특징만: 「성인강습(초급)」 → 「초급」, 「실버강습」 → 「실버」, 「자유수영」 → 「자유수영」 */
+  /** 상품분류 이름을 짧게(사이트마다 다름). 오션: 「성인강습(초급)」 → 「초급」, 반다비: 「월수금 성인」 → 「월수금」 */
   OS.shortProduct = function (name) {
     const n = String(name || '').trim();
-    const m = n.match(/\(([^)]+)\)\s*$/);
-    if (m) return m[1].trim();
-    return n.replace(/강습$/, '') || n;
+    return (cur || OS.SITES[OS.DEFAULT_SITE]).shortProduct(n) || n;
   };
 
   /** 강습 특징을 짧게: 「아쿠아로빅」 → 「아쿠아」, 「자유수영」 → 「자수」 */

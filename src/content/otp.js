@@ -44,7 +44,7 @@
   async function ask(label, text, ttl) {
     code = null;
     cmd = null;
-    const res = await OSC.send({ type: 'waitOtp', text, ttl, keep: asked });
+    const res = await OSC.send({ type: 'waitOtp', text, ttl, keep: asked, label, job: OSC.job() && OSC.job().id });
     asked = true;
     OSC.banner(res && res.telegram
       ? `${label}\n자리를 붙잡고 텔레그램 답장을 기다립니다. (6자리 번호 · 「다시」 · 「취소」) 이 화면에서 직접 해도 됩니다.`
@@ -124,7 +124,7 @@
       cmd = null;   // 이미 쓴 「다시」로 또 누르지 않게
       (await step(7, sends ? `인증번호 다시 받기 (${sends + 1}번째)` : '예약하기(현장결제)', must($('#nextBtnForPayment2'), '예약하기(현장결제) 버튼'))).click();
       sends++;
-      await waitFor(() => modal() || alerted(/실패|입력하세요|입력해주시기/, mark) || OSC.xhrFailed(xmark));
+      await waitFor(() => modal() || alerted(/실패|입력하세요|입력해\s?주시기/, mark) || OSC.xhrFailed(xmark));   // 반다비는 「입력해 주시기」로 띄어 쓴다
       // 창이 열리지 않아도 다시 눌러 번호를 또 보내지 않는다. 답장(「다시」)이 오면 그때 누른다
       let got = modal() ? 'open' : await waitCommand(label, `인증번호 창이 열리지 않았습니다: ${lastAlert() || '응답 없음'}`, sends, holdMs);
       for (let n = sends; got === 'open'; n = 0) {   // 0: 화면에서 직접 다시 연 창(몇 번째인지 말하지 않음)

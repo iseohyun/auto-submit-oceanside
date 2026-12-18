@@ -3,6 +3,7 @@
  * 두 과정을 번갈아 한다 — ① 강습 표(희망 강습의 상품분류 먼저, 이어서 강습 목록에서 체크한 것. 모집 분류가 여럿이면 모두)
  * ② 신청 확인(희망 강습 중 자리가 있는 줄을, 사이트가 신청 직전에 묻는 요청으로 다시 확인 — 신청 중인 사람까지 셈한 값).
  * 물어볼 줄이 없으면 ①만 한다. 사이트 화면에서 직접 검색해 나온 표 · 신청 확인 응답도 함께 모은다(page-bridge.js).
+ * 같은 사이트의 다른 탭에서 자리를 잡고 답장을 기다리는 신청이 있으면 그 신청인 · 강습은 고르지 않는다(한 사람은 하나씩, 한 강습도 하나씩).
  */
 (function (OSC) {
   const LIVE_FRESH_MS = 30 * 1000;      // 신청 확인 N(신청 중인 사람으로 꽉 참)을 믿는 시간 — 그동안은 신청을 시작하지 않는다
@@ -54,8 +55,17 @@
       .filter(({ app, group }) => group && app && app.name && app.phone);
   }
   const labelOf = ({ w, app }) => `${app.name} · ${w.productName} ${w.className}`;
-  /** 그중 실패해서 잠깐 쉬는 줄을 뺀 것 */
-  const active = (st) => ready(st).filter(({ w }) => !(w.pausedUntil > Date.now()));
+
+  // 같은 사이트의 다른 탭(신청 탭)에서 진행 중인 신청 [{ wishId, who: 신청인, place: 모집|상품분류|강습명 }]. 서비스 워커가 바퀴마다 알려 준다
+  let others = [];
+  const full = () => others.length >= OS.BOOK_MAX;
+  /** 다른 탭이 신청 중인 신청인이나 강습인가. 같은 신청인의 줄은 순위가 있는 대안이고, 같은 강습은 남은 자리를 다투게 된다 */
+  const taken = (w) => others.some((b) => b.who === w.applicantId || b.place === OS.rowKey(w.groupCode, w.productCode, w.className));
+  OSC.setOthers = (list) => { others = Array.isArray(list) ? list : []; };
+  OSC.othersNote = () => (others.length ? ` · 다른 탭에서 신청 중 ${others.length}개${full() ? '(최대라 새 신청은 기다림)' : ''}` : '');
+
+  /** 그중 지금 고를 수 있는 줄: 실패해서 잠깐 쉬는 줄과 다른 탭이 신청 중인 신청인 · 강습을 뺀다. 함께 진행하는 신청이 최대면 없음 */
+  const active = (st) => (full() ? [] : ready(st).filter(({ w }) => !(w.pausedUntil > Date.now()) && !taken(w)));
   const rowOf = (w) => seen.get(OS.rowKey(w.groupCode, w.productCode, w.className));
   const placeOf = (groupCode, productCode) => `${groupCode}|${productCode}`;
 

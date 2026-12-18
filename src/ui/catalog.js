@@ -1,6 +1,7 @@
 /*
  * 강습 목록: 모집 분류를 골라 보고, 감시할 줄(특징)을 체크하는 표(줄 = 특징 + 체크, 칸 = 시간별 지금 잔여석).
  * 모집 분류를 바꾸는 것은 보기만 바꾼다. 감시는 어느 모집이든 체크한 줄 모두와 수강신청 목록의 강습이다.
+ * 보는 사이트의 것만 다룬다. 상품분류마다 같은 난이도가 되풀이되는 사이트(반다비: 요일 · 나이별)는 상품분류마다 묶어 보인다.
  */
 (function (OSU) {
   const { $, esc, uniq, state, paint } = OSU;
@@ -10,10 +11,15 @@
   const applying = (groupCode, productCode, className) => state.wishes
     .some((w) => OS.isWaiting(w) && w.groupCode === groupCode && w.productCode === productCode && w.className === className);
 
-  /** 표의 줄: 상품분류 안의 특징마다 하나 { p, level, key, label } */
+  /** 상품분류마다 묶어 보이는 사이트인가(sites.js 의 sections) */
+  const sectioned = () => !!(OSU.siteInfo() && OSU.siteInfo().sections);
+  OSU.sectioned = sectioned;
+
+  /** 표의 줄: 상품분류 안의 특징마다 하나 { p, level, key, label }. 묶어 보이면 이름은 그 묶음 안에서만 가른다 */
   function rowsOf(products) {
     const rows = products.flatMap((p) => OS.levelsOf(p).map((level) => ({ p, level, key: OS.watchKey(p.code, level) })));
-    return rows.map((r) => ({ ...r, label: OSU.rowLabel(r.level, r.p.name, rows.some((x) => x !== r && x.level === r.level)) }));
+    const dup = (r) => !sectioned() && rows.some((x) => x !== r && x.level === r.level);
+    return rows.map((r) => ({ ...r, label: OSU.rowLabel(r.level, r.p.name, dup(r)) }));
   }
   /** 그 강습이 강습 목록 표에서 쓰는 줄 이름. 목록에 없으면(끝난 모집) undefined */
   OSU.labelIn = function (groupName, productName, level) {
@@ -30,9 +36,13 @@
       const wished = state.wishes.filter((w) => OS.isWaiting(w) && w.groupCode === g.code).map((w) => OS.watchKey(w.productCode, OS.splitName(w.className).level));
       const keys = new Set([...OS.watchedKeys(c, state.settings, g.code), ...wished]);
       const gone = wished.filter((k) => !rows.some((r) => r.key === k)).map((k) => OS.shortLevel(k.split('|')[1]).slice(0, 3));   // 희망 강습이 목록에서 사라졌어도 그 표는 계속 본다
-      return { g, labels: uniq([...rows.filter((r) => keys.has(r.key)).map((r) => r.label), ...gone]) };
-    }).filter((x) => x.labels.length);
-    return by.map((x) => (by.length > 1 ? `${OS.shortGroup(x.g.name)} ` : '') + x.labels.join('/')).join(' · ');
+      const on = rows.filter((r) => keys.has(r.key));
+      const text = sectioned()   // 월수금 초급·중급A / 화목 상급
+        ? [...uniq(on.map((r) => r.p)).map((p) => `${OS.shortProduct(p.name)} ${on.filter((r) => r.p === p).map((r) => r.label).join('·')}`), ...uniq(gone)].join(' / ')
+        : uniq([...on.map((r) => r.label), ...gone]).join('/');
+      return { g, text };
+    }).filter((x) => x.text);
+    return by.map((x) => (by.length > 1 ? `${OS.shortGroup(x.g.name)} ` : '') + x.text).join(' · ');
   };
 
   // ── 표 ────────────────────────────────────────────────────
@@ -50,13 +60,20 @@
   function tableHtml(c) {
     const watched = OS.watchedKeys(c, state.settings, c.group.code);
     const times = uniq(c.products.flatMap((p) => classesOf(p).map((x) => x.time))).sort((a, b) => (a || '9999').localeCompare(b || '9999'));
-    const body = rowsOf(c.products).map(({ p, level, key, label }) => {
+    const line = ({ p, level, key, label }) => {
       const cells = times.map((t) => {
         const x = classesOf(p).find((k) => k.time === t && k.level === level);
         return x ? cell(c.group, p, x) : '<td class="none">-</td>';
       }).join('');
       return `<tr><th><label class="check"><input type="checkbox" data-watch="${esc(key)}" data-f="${esc(key)}" ${watched.has(key) ? 'checked' : ''}> ${esc(label)}</label></th>${cells}</tr>`;
-    }).join('');
+    };
+    const rows = rowsOf(c.products);
+    const body = sectioned()
+      ? c.products.map((p) => {
+        const mine = rows.filter((r) => r.p === p);
+        return mine.length ? `<tr class="group"><th colspan="${times.length + 1}">${esc(p.name)}</th></tr>${mine.map(line).join('')}` : '';
+      }).join('')
+      : rows.map(line).join('');
     return `<thead><tr><th></th>${times.map(OSU.timeTh).join('')}</tr></thead><tbody>${body}</tbody>`;
   }
 
@@ -76,7 +93,7 @@
     const box = e.target.closest('input[data-watch]');
     if (!box || !state.catalog) return;
     const code = state.catalog.group.code;
-    OSU.saved(OSS.update(['settings', 'catalog'], ({ settings = {}, catalog }) => {
+    OSU.saved(OSS.site(OSU.site, ['settings', 'catalog'], ({ settings = {}, catalog }) => {
       const keys = OS.watchedKeys(catalog, settings, code);
       if (box.checked) keys.add(box.dataset.watch); else keys.delete(box.dataset.watch);
       return { settings: { ...settings, watch: { ...settings.watch, [code]: [...keys] } } };
@@ -88,18 +105,20 @@
   async function load(groupCode) {
     if (loading) return;
     loading = true;
+    const site = OSU.site;   // 불러오는 사이에 보는 사이트를 바꿔도 이 사이트의 것으로 묻고 적는다
+    const api = OS.api(site);
     $('loadCatalog').classList.add('spin');
     $('catalogStatus').textContent = '불러오는 중…';
     $('catalogError').hidden = true;
     let done = null;
     try {
-      const groups = await OS.listGroups();
+      const groups = await api.listGroups();
       if (!groups.length) throw new Error('모집 분류가 없습니다(접수 기간이 아닐 수 있음)');
       const group = groups.find((g) => g.code === groupCode) || groups[0];
-      const products = await OS.listProducts(group);
+      const products = await api.listProducts(group);
       if (!products.length) throw new Error('상품분류를 받지 못했습니다');
-      for (const p of products) p.classes = OS.parseClasses(await OS.classesHtml(group, p.code)).map((r) => ({ name: r.name, kind: r.kind }));
-      done = OSS.update(['settings', 'catalog'], ({ settings = {}, catalog: old }) => {
+      for (const p of products) p.classes = OS.parseClasses(await api.classesHtml(group, p.code)).map((r) => ({ name: r.name, kind: r.kind }));
+      done = OSS.site(site, ['settings', 'catalog'], ({ settings = {}, catalog: old }) => {
         const at = Date.now();
         // 전에 본 모집의 상품분류도 남긴다(다른 모집을 보는 동안에도 그 모집의 체크를 감시하게). 사이트에서 없어진 모집은 뺀다
         const kept = { ...(old && old.byGroup), ...(old && old.group ? { [old.group.code]: { products: old.products, at: old.at } } : {}) };
@@ -113,14 +132,17 @@
       });
       await done;
     } catch (e) {
-      $('catalogError').textContent = `강습 목록을 불러오지 못했습니다(${OSU.hhmm(Date.now())}): ${e.message || e}`;
-      $('catalogError').hidden = false;
+      if (OSU.site === site) {
+        $('catalogError').textContent = `강습 목록을 불러오지 못했습니다(${OSU.hhmm(Date.now())}): ${e.message || e}`;
+        $('catalogError').hidden = false;
+      }
     } finally {
       loading = false;
       $('loadCatalog').classList.remove('spin');
     }
     await OSU.saved(done && done.catch(() => null));   // 실패했으면 고르기 칸 · 상태 글을 원래대로
   }
+  OSU.siteChanged.push(() => { $('catalogError').hidden = true; });   // 앞서 본 사이트의 오류
   $('loadCatalog').onclick = () => load(state.catalog && state.catalog.group.code);
   $('groupSelect').onchange = (e) => load(e.target.value);
 })(OSU);

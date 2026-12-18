@@ -48,14 +48,18 @@
   }
 
   async function readLog() {
-    let got = await OSDB.after(log.last);
+    const site = OSU.site;
+    if (log.site !== site) log = { ...emptyLog(), site };   // 보는 사이트를 바꿨다 → 그 사이트의 기록을 처음부터
+    let got = await OSDB.after(site, log.last);
     if (log.rows.length + got.rows.length !== got.count) {   // 그 사이에 지웠다 → 처음부터
-      log = emptyLog();
-      got = await OSDB.after();
+      log = { ...emptyLog(), site };
+      got = await OSDB.after(site);
     }
+    const spans = await OSDB.spans(site);
+    if (log.site !== site || OSU.site !== site) return;   // 읽는 사이에 또 바꿨다(다음 바퀴에 그 사이트 것을 읽는다)
     log.last = got.last;
     addRows(got.rows);
-    log.spans = await OSDB.spans();
+    log.spans = spans;
   }
 
   // ── 감시한 구간 ───────────────────────────────────────────

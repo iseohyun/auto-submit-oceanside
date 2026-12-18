@@ -1,7 +1,9 @@
 /*
- * 대시보드가 함께 쓰는 것: 요소 찾기 · 글 다듬기 · 아이콘 · 접기, 저장된 값(state)과 그리기.
+ * 대시보드가 함께 쓰는 것: 요소 찾기 · 글 다듬기 · 아이콘 · 접기, 보는 사이트(OSU.site), 저장된 값(state)과 그리기.
  * 대시보드의 파일은 common → catalog → wishes → seats → csv → telegram → dashboard 차례로 읽히고(dashboard.html), OSU 로 서로 이어진다.
  * 모든 값은 이 컴퓨터의 chrome.storage.local에만 저장된다(성명 · 연락처 · 봇 토큰 포함). 고치는 것은 store.js(OSS)로 한다.
+ * 한 번에 한 사이트를 본다: 서랍은 그 탭의 사이트(?site=)로 열리고, 새 탭은 마지막으로 고른 사이트(settings.site)로 열린다.
+ * state 는 함께 쓰는 값(신청인 · 텔레그램 …)과 보는 사이트의 값(감시 켜기 · 강습 목록 · 수강신청 목록 · 상태 …)을 합친 것이다.
  */
 var OSU = globalThis.OSU || (globalThis.OSU = {});
 (function (OSU) {
@@ -106,29 +108,73 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
     if (late) { late = false; setTimeout(() => OSU.render()); }
   }, true));
 
+  // ── 보는 사이트 ───────────────────────────────────────────
+  const params = new URLSearchParams(location.search);
+  OSU.inDrawer = params.has('drawer');
+  OSU.site = OS.SITES[params.get('site')] ? params.get('site') : null;   // 서랍이면 그 탭의 사이트. 아니면 start 에서 정한다
+  OSU.siteChanged = [];   // 보는 사이트를 바꾸면 부를 함수들(사이트마다 쌓아 둔 것을 비운다)
+  /** 보는 사이트의 정보(sites.js) */
+  OSU.siteInfo = () => OS.SITES[OSU.site];
+
   // ── 저장된 값 ─────────────────────────────────────────────
-  const KEYS = ['settings', 'applicants', 'wishes', 'catalog', 'latest', 'status', 'progress', 'stall', 'tgError', 'watching'];
+  const SHARED = ['settings', 'applicants', 'tgError', 'bookings'];   // bookings: 서비스 워커가 적는 신청 탭(모든 사이트)
+  const PER_SITE = ['settings', 'wishes', 'catalog', 'latest', 'status', 'progress', 'stall', 'watching'];
+  const KEYS = [...SHARED, ...OS.SITE_KEYS.flatMap((site) => PER_SITE.map((n) => OS.k(site, n)))];
+  const SESSION = ['otpWaits'];   // 서비스 워커가 적는 답장 대기(모든 사이트, 브라우저를 끄면 사라짐)
   const raw = {};
-  const state = { settings: {}, applicants: [], wishes: [], catalog: null, status: {} };
+  const state = { settings: {}, applicants: [], wishes: [], catalog: null, status: {}, bookings: [], otpWaits: [] };
   OSU.views = [];   // 저장된 값이 바뀌면 부를 그리기 함수들. force 를 받는다
   /** 화면이 가려져 있으면(다른 탭 · 최소화) 그리지 않고, 다시 보일 때 그린다 */
   OSU.render = (force = false) => { if (!document.hidden) OSU.views.forEach((view) => view(force)); };
   document.addEventListener('visibilitychange', () => OSU.render());
 
+  /** 그 사이트의 저장 값 하나(보는 사이트가 아니어도) */
+  OSU.siteValue = (site, name) => raw[OS.k(site, name)];
+  /** 그 사이트의 수강신청 목록(보는 사이트가 아니어도) */
+  OSU.wishesOf = (site) => OS.wishesFrom(raw.applicants, raw[OS.k(site, 'wishes')], raw[OS.k(site, 'catalog')]).wishes;
+
   function take(values) {
     KEYS.forEach((k) => { if (k in values) raw[k] = values[k]; });
-    Object.assign(state, raw, { settings: raw.settings || {}, status: raw.status || {}, catalog: raw.catalog || null },
-      OS.wishesFrom(raw.applicants, raw.wishes, raw.catalog));
+    SESSION.forEach((k) => { if (k in values) state[k] = values[k] || []; });
+    if ('bookings' in values) state.bookings = values.bookings || [];
+    if (!OSU.site) return;
+    const mine = (n) => raw[OS.k(OSU.site, n)];
+    Object.assign(state, {
+      settings: { ...raw.settings, ...mine('settings') },
+      tgError: raw.tgError,
+      catalog: mine('catalog') || null,
+      latest: mine('latest'),
+      status: mine('status') || {},
+      progress: mine('progress'),
+      stall: mine('stall'),
+      watching: mine('watching'),
+    }, OS.wishesFrom(raw.applicants, mine('wishes'), mine('catalog')));
   }
+
+  /** 보는 사이트를 바꾼다. remember: 다음에 새 탭으로 열 때도 이 사이트로(서랍은 그 탭의 사이트로 열리므로 적지 않는다) */
+  OSU.setSite = function (site, remember) {
+    if (!OS.SITES[site] || site === OSU.site) return;
+    OSU.site = site;
+    OS.useSite(site);
+    document.body.dataset.site = site;
+    take({});
+    OSU.siteChanged.forEach((fn) => fn());
+    OSU.render(true);
+    if (remember) OSS.settings({ site }).catch(() => {});
+  };
+
   let soon = null;
   OSU.start = async () => {
     chrome.storage.onChanged.addListener((ch, area) => {
-      if (area !== 'local' || !Object.keys(ch).some((k) => KEYS.includes(k))) return;
+      if (!Object.keys(ch).some((k) => (area === 'local' ? KEYS : area === 'session' ? SESSION : []).includes(k))) return;
       take(Object.fromEntries(Object.entries(ch).map(([k, v]) => [k, v.newValue])));
       if (!soon) soon = setTimeout(() => { soon = null; OSU.render(); }, 30);   // 잇따른 저장은 한 번에
     });
-    take(await chrome.storage.local.get(KEYS));
-    OSU.render();
+    const got = { ...await chrome.storage.local.get(KEYS), ...await chrome.storage.session.get(SESSION).catch(() => ({})) };
+    const first = OSU.site || ((got.settings || {}).site in OS.SITES ? got.settings.site : OS.DEFAULT_SITE);
+    OSU.site = null;
+    take(got);
+    OSU.setSite(first);
     setInterval(() => OSU.render(), 30 * 1000);   // 저장이 없어도 시간이 지나면 달라지는 것(오래된 잔여석 · 그래프 시각)
   };
   /** 사용자가 바꾼 것을 저장하고 바로 그린다. work: OSS 로 고치는 약속 */
@@ -145,24 +191,35 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
     if (r && r.ok) return r;
     throw new Error(r && r.error === OLD_WORKER ? '확장을 아직 새로 읽지 않았습니다. chrome://extensions 에서 이 확장의 ↻ 를 눌러 주세요.' : (r && r.error) || '');
   };
-  /** 감시하는 탭(없으면 열려 있는 사이트 탭). 사이트 탭이 없으면 undefined */
-  OSU.siteTab = async () => {
-    const tabs = await chrome.tabs.query({ url: OS.SITE_TABS });
-    return tabs.find((t) => t.id === state.status.runnerTab) || tabs[0];
+  /** 그 사이트(기본: 보는 사이트)의 감시하는 탭(없으면 열려 있는 그 사이트 탭). 없으면 undefined */
+  OSU.siteTab = async (site = OSU.site) => {
+    const tabs = (await chrome.tabs.query({ url: `${OS.SITES[site].base}*` })).filter((t) => OS.siteOfUrl(t.url) === site);
+    const status = OSU.siteValue(site, 'status') || {};
+    return tabs.find((t) => t.id === status.runnerTab) || tabs[0];
   };
-  /** 지금 신청 중이면 { wishId, label, entered }, 아니면 null */
-  OSU.booking = async () => {
-    const tab = await OSU.siteTab();
-    if (!tab) return null;
+  /** 자리를 잡고 답장을 기다리는 신청 탭들(서비스 워커가 적어 둠) [{ tabId, site, wishId, who, label, place, at }] */
+  OSU.bookingTabs = async () => ((await chrome.storage.local.get('bookings')).bookings || []);
+  /** 그 사이트에서 지금 신청 중인 것들 [{ wishId, label, entered }]: 자리를 잡은 신청 탭들과, 감시 탭이 막 시작한 신청 */
+  OSU.bookings = async (site = OSU.site) => {
+    const list = (await OSU.bookingTabs()).filter((b) => b.site === site).map(({ wishId, label }) => ({ wishId, label, entered: true }));
+    const tab = await OSU.siteTab(site);
+    if (!tab) return list;
     const wait = new Promise((r) => setTimeout(r, 1500));
     const pong = await Promise.race([chrome.tabs.sendMessage(tab.id, { type: 'ping' }).catch(() => null), wait]);
-    return pong && pong.booking ? pong : null;
+    if (pong && pong.booking && !list.some((b) => b.wishId === pong.wishId)) list.push(pong);
+    return list;
   };
-  /** 신청 중인 줄에 닿는 일이면 그만두게 된다고 알리고 물어본다. 해도 되면 true. ids 가 없으면 어느 줄이든 */
-  OSU.mayStop = async (ids, what) => {
-    const b = await OSU.booking();
-    if (!b || (ids && !ids.includes(b.wishId))) return true;
-    return confirm(`지금 「${b.label || '수강신청 목록의 한 줄'}」을(를) 신청하고 있습니다.\n${what} 신청을 그만두고${b.entered ? ' 잡은 자리를 놓습니다' : ' 감시로 돌아갑니다'}. 계속할까요?`);
+  /** 신청 중인 줄에 닿는 일이면 그만두게 된다고 알리고 물어본다. 해도 되면 true. ids 가 없으면 어느 줄이든. sites: 살필 사이트들 */
+  OSU.mayStop = async (ids, what, sites = [OSU.site]) => {
+    for (const site of sites) {
+      const hit = (await OSU.bookings(site)).filter((b) => !ids || ids.includes(b.wishId));
+      if (!hit.length) continue;
+      const where = sites.length > 1 || site !== OSU.site ? `${OS.SITES[site].name}에서 ` : '';
+      const names = hit.map((b) => `「${b.label || '수강신청 목록의 한 줄'}」`).join(', ');
+      const held = hit.some((b) => b.entered);
+      if (!confirm(`지금 ${where}${names}을(를) 신청하고 있습니다.\n${what} 신청을 그만두고${held ? ' 잡은 자리를 놓습니다' : ' 감시로 돌아갑니다'}. 계속할까요?`)) return false;
+    }
+    return true;
   };
 
   // ── 잔여석 ────────────────────────────────────────────────

@@ -41,11 +41,16 @@
     const btn = e.target.closest('button[data-app]');
     const app = btn && state.applicants.find((a) => a.id === btn.dataset.app);
     if (!app) return;
-    const mine = state.wishes.filter((w) => w.applicantId === app.id);
-    if (!confirm(`${app.name} 신청인을 지울까요?${mine.length ? ` 수강신청 목록의 ${mine.length}줄도 함께 지워집니다.` : ''}`)) return;
-    if (mine.length && !(await OSU.mayStop(mine.map((w) => w.id), '지우면'))) return;
-    OSU.saved(OSS.update(['applicants', 'wishes'], ({ applicants = [], wishes = [] }) => ({
-      applicants: applicants.filter((a) => a.id !== app.id), wishes: wishes.filter((w) => w.applicantId !== app.id),
+    // 신청인은 모든 사이트가 함께 쓴다 — 어느 사이트의 줄이든 그 신청인 것은 함께 지운다
+    const bySite = OS.SITE_KEYS.map((site) => [site, OSU.wishesOf(site).filter((w) => w.applicantId === app.id)]).filter(([, l]) => l.length);
+    const count = bySite.reduce((n, [, l]) => n + l.length, 0);
+    const where = bySite.length > 1 || (bySite[0] && bySite[0][0] !== OSU.site) ? `(${bySite.map(([site, l]) => `${OS.SITES[site].name} ${l.length}줄`).join(' · ')})` : '';
+    if (!confirm(`${app.name} 신청인을 지울까요?${count ? ` 수강신청 목록의 ${count}줄${where}도 함께 지워집니다.` : ''}`)) return;
+    if (count && !(await OSU.mayStop(bySite.flatMap(([, l]) => l.map((w) => w.id)), '지우면', bySite.map(([site]) => site)))) return;
+    const keys = OS.SITE_KEYS.map((site) => OS.k(site, 'wishes'));
+    OSU.saved(OSS.update(['applicants', ...keys], (got) => ({
+      applicants: (got.applicants || []).filter((a) => a.id !== app.id),
+      ...Object.fromEntries(keys.filter((k) => Array.isArray(got[k])).map((k) => [k, got[k].filter((w) => w.applicantId !== app.id)])),
     })));
   });
 
@@ -93,7 +98,7 @@
     const same = (w) => w.applicantId === applicantId && w.groupCode === groupCode && w.productCode === x.productCode && w.className === x.name;
     if (state.wishes.some(same)) { alert('이미 목록에 있습니다.'); return; }
     const wish = { id: OS.uid(), applicantId, groupCode, groupName, productCode: x.productCode, productName: x.productName, className: x.name, status: 'pending' };
-    await OSU.saved(OSS.wishes((wishes) => [...wishes, wish]));
+    await OSU.saved(OSS.wishes(OSU.site, (wishes) => [...wishes, wish]));
     $('pickerDlg').close();
   };
 
@@ -132,7 +137,7 @@
   }
 
   const idOf = (el) => el.closest('li[data-id]').dataset.id;
-  const patch = (id, values) => OSU.saved(OSS.patchWish(id, values));
+  const patch = (id, values) => OSU.saved(OSS.patchWish(OSU.site, id, values));
 
   $('wishes').addEventListener('change', async (e) => {
     const t = e.target;
@@ -152,7 +157,7 @@
     if (!t) return;
     const id = idOf(t);
     if (t.dataset.act === 'resume') patch(id, { status: 'pending', pausedUntil: 0, contestedAt: 0, fail: null, note: '' });
-    else if (await OSU.mayStop([id], '지우면')) OSU.saved(OSS.wishes((wishes) => wishes.filter((w) => w.id !== id)));
+    else if (await OSU.mayStop([id], '지우면')) OSU.saved(OSS.wishes(OSU.site, (wishes) => wishes.filter((w) => w.id !== id)));
   });
 
   // 끌어서 놓기: 끄는 동안 줄을 바로 옮겨 보여 주고, 놓으면 그 순서로 저장한다
@@ -180,7 +185,7 @@
     const order = [...$('wishes').querySelectorAll('li[data-id]')].map((li) => li.dataset.id);
     dragId = null;
     const at = (w) => { const i = order.indexOf(w.id); return i < 0 ? order.length : i; };   // 끄는 사이에 새로 생긴 줄은 맨 뒤
-    OSU.saved(OSS.wishes((wishes) => [...wishes].sort((a, b) => at(a) - at(b))));
+    OSU.saved(OSS.wishes(OSU.site, (wishes) => [...wishes].sort((a, b) => at(a) - at(b))));
   });
 
   OSU.views.push((force) => {
