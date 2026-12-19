@@ -13,8 +13,11 @@ const PROJECT = process.env.PROJECT || path.resolve(HERE, '..', '..');
 const SITE_DIR = path.join(HERE, 'site');
 export const SITE = 'https://reserv.tfunkorea.co.kr';
 export const SITE_URL = `${SITE}/sale/siteDetail/OCEANSIDE?indivimall=oceanside`;
-/** 카톡 중계 프로그램(크롬 네이티브 메시징) 대신 모의 서버의 /__kakao 를 부르게 하는 사본(api.kakao 로 넣은 글을 준다) */
-export const KAKAO = ['background.js', 'let relayCall = nativeCall;', `let relayCall = async (msg) => (await fetch('${SITE}/__kakao', { method: 'POST', body: JSON.stringify(msg) })).json();`];
+/** 서비스 워커를 나눈 파일들(시나리오가 고칠 곳을 가리킬 때 쓴다) */
+export const W = { tabs: 'src/worker/tabs.js', records: 'src/worker/records.js', telegram: 'src/worker/telegram.js', relay: 'src/worker/relay.js' };
+/** 카톡 중계 프로그램(크롬 네이티브 메시징) 대신 모의 서버의 /__kakao 를 부르게 하는 사본(api.kakao 로 넣은 글을 준다). 워커의 nativeCall 첫머리를 바꾼다 */
+export const KAKAO_CALL = 'function nativeCall(msg) {';
+export const KAKAO = [W.relay, KAKAO_CALL, `${KAKAO_CALL} return fetch('${SITE}/__kakao', { method: 'POST', body: JSON.stringify(msg) }).then((r) => r.json());`];
 export const BANDABI_URL = `${SITE}/sale/siteDetail/BANDABI?indivimall=bandabi`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -27,8 +30,10 @@ function siteData(company, key, dir) {
 }
 const OCEAN = siteData('OCEANSIDE', 'oceanside', SITE_DIR);
 if (!OCEAN) throw new Error('사이트 화면이 없습니다. 먼저 「node fetch-site.mjs」를 한 번 돌려 주세요.');
-const BANDABI = siteData('BANDABI', 'bandabi', path.join(SITE_DIR, 'bandabi'));   // 없으면 반다비 시험만 못 한다(node fetch-site.mjs bandabi)
-const SITES = Object.fromEntries([OCEAN, BANDABI].filter(Boolean).map((x) => [x.company, x]));
+const BANDABI = siteData('BANDABI', 'bandabi', path.join(SITE_DIR, 'bandabi'));
+// 두 사이트 시나리오가 반다비 강습 목록을 읽으므로 반다비 화면도 꼭 있어야 한다(없으면 시나리오 목록을 읽는 데서 알 수 없는 오류로 멈춘다)
+if (!BANDABI) throw new Error('반다비 사이트 화면이 없습니다. 「node fetch-site.mjs bandabi」도 한 번 돌려 주세요.');
+const SITES = Object.fromEntries([OCEAN, BANDABI].map((x) => [x.company, x]));
 const { meta } = OCEAN;
 const page = OCEAN.page;
 
@@ -172,8 +177,9 @@ setInterval(async()=>{try{const c=await(await fetch('/__cmd?booking='+(booking()
  *  seat: 자리가 나는 줄(「상품|강습명」 또는 「모집|상품|강습명」, 여러 줄이면 배열), openAt: 자리가 나는 때(초, 없으면 처음부터), closeAt: 자리가 없어지는 때,
  *  seatAt: 줄마다 따로 자리가 나는 때({ 줄: 초 }, 없는 줄은 openAt),
  *  always: 늘 자리가 있는 줄
- *  fail(요청 이름, 상품코드, 초) → '500' · 'hang'(답하지 않음), available(초, 상품코드) → 'Y' · 'N'(신청 확인. 약속이면 그만큼 늦게 답함), otpSeconds · otpDelay(번째)
- *  save(번째) → 저장 결과 코드 또는 '500', page: 사이트 화면에 더할 코드(글 또는 몇 번째 읽기인지 받는 함수), hangPage(번째): 사이트 화면이 답하지 않음,
+ *  fail(요청 이름, 상품코드, 초) → '500' · 'hang'(답하지 않음). 약속이면 그때까지 답을 미룬다, available(초, 상품코드) → 'Y' · 'N'(신청 확인. 약속이면 그만큼 늦게 답함), otpSeconds · otpDelay(번째)
+ *  save(번째) → 저장 결과 코드 · '500' · 'html'(정상 응답인데 JSON 이 아님: 점검 화면 등) · 'hang'(답하지 않음). 약속이면 그만큼 늦게 답함,
+ *  page: 사이트 화면에 더할 코드(글 또는 몇 번째 읽기인지 받는 함수), hangPage(번째): 사이트 화면이 답하지 않음,
  *  slowPage(번째): 사이트 화면이 늦게 오는 시간(ms),
  *  badPage(번째, 초) → '502'(사이트의 오류 화면) · 'cut'(연결이 끊겨 크롬의 오류 화면),
  *  tgFail(번째, 글) → '500' · '403' · 'cut', updatesFail(요청, api): 답장 듣기(getUpdates)가 500
@@ -279,7 +285,7 @@ async function startServer(sc, api) {
     const site = SITES[q.get('companyCode')] || (from && SITES[from[1]]) || OCEAN;
     const group = site.meta.groups.find((g) => g.code === q.get('productGroupCode')) || site.meta.group;
     const product = site.meta.products.find((p) => p.code === q.get('productCode'));
-    const bad = sc.fail && url.startsWith('/company/') && sc.fail(name, product && product.code, now());
+    const bad = sc.fail && url.startsWith('/company/') && await sc.fail(name, product && product.code, now());
     const mark = bad ? ` → ${bad}` : '';
     if (name === 'selectProductGroupList' || name === 'selectProductList') ev('요청', `${name}${name === 'selectProductList' ? ` ${group.code}` : ''}${mark}`);
     const free = name === 'selectSubProductListForClassLimit' ? freeIn(group.code, product.code) : {};
@@ -304,9 +310,12 @@ async function startServer(sc, api) {
         return;
       }
       case 'insertTfOrderLogOnlyRes': {
-        const r = sc.save ? sc.save(api.saves = (api.saves || 0) + 1) : 1;
+        const r = sc.save ? await sc.save(api.saves = (api.saves || 0) + 1) : 1;
         ev('예약저장', `${group.code} ${product.code} 이름 ${q.get('userName') ? '있음' : '없음'} · 연락처 ${q.get('userPhoneNumber') ? '있음' : '없음'} → ${r}`);
-        if (r === '500') send(500, 'text/plain', 'error'); else json({ resInsResult: r });
+        if (r === 'hang') return;
+        if (r === '500') send(500, 'text/plain', 'error');
+        else if (r === 'html') html('<html><body><h1>시스템 점검 중입니다</h1></body></html>');
+        else json({ resInsResult: r });
         return;
       }
       default: send(404, 'text/plain', '');

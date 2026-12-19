@@ -8,10 +8,11 @@
  *    알림 사본이 원문과 맞으면 myLore가 사본을 지우므로 같은 글이 출처를 바꿔 다시 보일 수 있다(확장이 같은 번호를 두 번 넣지 않는다)
  * 부탁 · 답(크롬이 4바이트 길이 + UTF-8 JSON 으로 주고받는다. 부탁의 id 를 답에 그대로 붙인다):
  *  { type: 'ping' } → { ok, version, lastAt }   lastAt: myLore에 마지막으로 들어온 카톡 알림 시각(ms, 없으면 0)
- *  { type: 'codes', names: [카톡 이름 …], since: ms } → { ok, messages: [{ key, sender, at, exact, text }] }
- *     since 뒤에 보낸 글만(분까지만 적힌 글은 그 분이 since 를 지나면). key: 출처:id, sender: names 가운데 맞은 이름,
- *     at: 보낸 시각(ms), exact: 시각이 초까지 적혔는가, text: 글(앞부분)
- *  잘못되면 { ok: false, error }
+ *  { type: 'codes', names: [카톡 이름 …], since: ms } → { ok, messages: [{ key, sender, at, exact, text, code }] }
+ *     since 뒤에 보낸 글만(분까지만 적힌 글은 그 분이 since 를 지나면). since 는 꼭 있어야 하고, 하루보다 오래전이면 하루 전으로 본다
+ *     (없이 받으면 지난 글을 모두 뒤지게 된다). key: 출처:id, sender: names 가운데 맞은 이름,
+ *     at: 보낸 시각(ms), exact: 시각이 초까지 적혔는가, text: 글(앞부분), code: 글 전체에서 찾은 6자리
+ *  잘못되면 { ok: false, error } — error 에는 이 컴퓨터의 경로를 넣지 않는다(대시보드와 텔레그램으로 가는 글이다)
  * 자료 위치: 환경 변수 KAKAO_RELAY_DB(시험용) → myLore MCP 설정(mcp_config.json)의 dbPath → %APPDATA%\com.iseohyun.mylore\mylore_meta.db
  * 설치: node relay/install.mjs <확장 ID> (Node 22.13 이상, node:sqlite). 시험: node dev/test/relay-host.mjs
  */
@@ -24,6 +25,18 @@ const CODE_RE = /(?<!\d)\d{6}(?!\d)/;
 const MAX_ROWS = 500;      // 출처마다 최근 것부터 이만큼만 읽는다
 const MAX_MESSAGES = 50;   // 한 번에 돌려주는 글 수(최근 것)
 const MAX_TEXT = 300;      // 글은 이만큼만(번호와 사이트 이름을 찾는 데만 쓴다)
+const MAX_NAMES = 50;      // 한 번에 묻는 이름 수
+const MAX_BACK_MS = 24 * 60 * 60 * 1000;   // since 는 이만큼 전까지만(확장은 인증 창이 열린 때를 준다. 답장 대기는 길어야 3시간)
+const MAX_FRAME = 1024 * 1024;             // 부탁 하나의 크기(바이트). 넘으면 길이가 깨진 것으로 본다
+
+/** 오류 글에서 이 컴퓨터의 경로(사용자 이름이 든다)를 뺀다 */
+function hidePaths(text) {
+  const known = [process.env.KAKAO_RELAY_DB, process.env.APPDATA, process.env.LOCALAPPDATA, process.env.USERPROFILE]
+    .filter(Boolean).sort((a, b) => b.length - a.length);
+  let out = String(text);
+  for (const p of known) out = out.split(p).join('(경로)');
+  return out.replace(/[A-Za-z]:[\\/][^\s'"()]*/g, '(경로)');
+}
 
 function dbPath() {
   if (process.env.KAKAO_RELAY_DB) return process.env.KAKAO_RELAY_DB;
@@ -39,7 +52,10 @@ let db = null;
 function open() {
   if (db) return db;
   const file = dbPath();
-  if (!fs.existsSync(file)) throw new Error(`myLore 자료를 찾지 못했습니다(${file})`);
+  if (!fs.existsSync(file)) {
+    console.error(`[카톡 중계] myLore 자료가 없습니다: ${file}`);   // 경로는 여기(표준 오류)에만 남긴다. 등록할 때(install.mjs) 화면에 보인다
+    throw new Error('myLore 자료를 찾지 못했습니다(myLore를 설치해 한 번 실행했는지 확인)');
+  }
   db = new DatabaseSync(file, { readOnly: true });
   db.exec('PRAGMA busy_timeout = 3000;');   // myLore가 쓰는 중이면 잠깐 기다린다(WAL 이라 보통은 기다리지 않음)
   return db;
@@ -77,9 +93,10 @@ function matchName(sender, names) {
 }
 
 function codes({ names, since }) {
-  const list = [...new Set((Array.isArray(names) ? names : []).map((n) => String(n).trim()).filter(Boolean))];
+  const list = [...new Set((Array.isArray(names) ? names : []).map((n) => String(n).trim()).filter(Boolean))].slice(0, MAX_NAMES);
   if (!list.length) return { ok: true, messages: [] };
-  const from = Number(since) || 0;
+  if (!Number.isFinite(since) || since <= 0) return { ok: false, error: 'since(이 뒤에 온 글만)가 없습니다' };
+  const from = Math.max(since, Date.now() - MAX_BACK_MS);
   const [date, time] = localParts(from);
   const d = open();
   const cols = 'id, source, sender, message, sent_date, sent_time';
@@ -94,9 +111,11 @@ function codes({ names, since }) {
   const messages = rows.flatMap((r) => {
     const sender = matchName(r.sender, list);
     const text = String(r.message || '').replace(/<br\/>/g, '\n');
-    const t = sender && CODE_RE.test(text) && when(r.sent_date, r.sent_time);
+    const found = sender && CODE_RE.exec(text);
+    const t = found && when(r.sent_date, r.sent_time);
     if (!t || (t.exact ? t.at < from : t.at + 60000 <= from)) return [];   // 분까지만 적힌 글은 since 가 그 분 안이어도 넣는다
-    return [{ key: `${r.source}:${r.id}`, sender, at: t.at, exact: t.exact, text: text.slice(0, MAX_TEXT) }];
+    // 번호는 글 전체에서 찾아 따로 준다(text 는 앞부분뿐이라 긴 글 뒤쪽의 번호는 거기에 없다)
+    return [{ key: `${r.source}:${r.id}`, sender, at: t.at, exact: t.exact, text: text.slice(0, MAX_TEXT), code: found[0] }];
   }).sort((a, b) => a.at - b.at).slice(-MAX_MESSAGES);
   return { ok: true, messages };
 }
@@ -114,7 +133,7 @@ function answer(msg) {
     if (msg && msg.type === 'codes') return codes(msg);
     return { ok: false, error: '모르는 부탁' };
   } catch (e) {
-    return { ok: false, error: String((e && e.message) || e) };
+    return { ok: false, error: hidePaths((e && e.message) || e) };
   }
 }
 
@@ -131,6 +150,13 @@ process.stdin.on('data', (chunk) => {
   buf = Buffer.concat([buf, chunk]);
   while (buf.length >= 4) {
     const len = buf.readUInt32LE(0);
+    if (len > MAX_FRAME) {   // 길이가 깨졌다: 다음 부탁이 어디서 시작하는지 알 수 없다. 오지 않을 바이트를 기다리지 않고 알린 뒤 끝낸다(크롬이 다음에 새로 띄운다)
+      send({ ok: false, error: '읽지 못한 부탁(길이가 잘못됨)' });
+      buf = Buffer.alloc(0);
+      process.stdin.destroy();
+      if (db) { db.close(); db = null; }
+      return;
+    }
     if (buf.length < 4 + len) break;
     let msg = null;
     try { msg = JSON.parse(buf.subarray(4, 4 + len).toString('utf8')); } catch { /* 깨진 부탁 */ }

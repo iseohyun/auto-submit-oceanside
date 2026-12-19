@@ -1,12 +1,13 @@
 /*
  * 예약 사이트 탭의 본체: 서랍을 열고, 감시가 켜져 있으면 정해 둔 간격(기본 5초, ±1초 흔들림)마다 한 바퀴씩 돈다.
+ *   한 바퀴 안의 조회는 1초 이상 띄우고, 간격 안에 다 보지 못한 표(체크만 한 것)는 다음 바퀴로 넘긴다(watch.js).
  *   한 바퀴 = 잔여석 받기(watch.js) → 자리가 났으면 신청(booking.js), 아니면 1지망 화면 미리 열어 두기(stage.js)
  * 같은 사이트 탭이 여러 개면 서비스 워커가 정한 한 탭(러너)만 감시 · 신청한다. 서랍 · 화면 기록은 탭마다 돈다.
  * 러너가 자리를 잡으면(입장) 그 탭은 신청 탭이 되어 답장을 기다리고, 워커가 다른 탭을 깨워(없으면 새로 열어) 감시를 넘긴다.
  */
 (function (OSC) {
   const { sleep } = OSC;
-  const MIN_GAP_MS = 3000;    // 바퀴 사이 최소 간격(시작에서 시작까지)
+  const MIN_GAP_MS = OS.NUMBERS.intervalSec.min * 1000;   // 바퀴 사이 최소 간격(시작에서 시작까지). 이보다 줄이지 않는다
   const REST_MS = 1000;       // 한 바퀴가 간격보다 길었어도 이만큼은 쉰다
   const BACKOFF_MAX = 12;     // 하나도 받지 못하면 간격을 두 배씩, 최대 12배까지 늘린다
   const STANDBY_MS = 5000;    // 다른 탭이 감시하는 동안 이만큼마다 물어본다(감시를 넘겨받을 때는 워커가 깨운다)
@@ -23,7 +24,9 @@
     if (retired) return;
     retired = true;
     if (!OSC.job() && !OSC.entering()) { location.reload(); return; }
-    OSC.banner('확장이 새로 읽혔습니다. 지금 진행 중인 화면은 그대로 두었습니다. 끝나면 이 탭을 새로고침해 주세요.');
+    // 신청 중이던 탭은 답장도 받지 못하고 결과도 적지 못한다(otp.js 의 CUT). 직접 신청하는 중이면 끝난 뒤 새로고침만 부탁한다
+    OSC.banner(OSC.job() ? `진행 중인 신청 화면은 그대로 두었습니다.\n${OSC.CUT}`
+      : '확장이 새로 읽혔습니다. 지금 진행 중인 화면은 그대로 두었습니다. 끝나면 이 탭을 새로고침해 주세요.');
   }
   window.addEventListener('unhandledrejection', (e) => {
     if (/Extension context invalidated/.test(String((e.reason && e.reason.message) || e.reason))) { e.preventDefault(); retire(); }
@@ -48,9 +51,10 @@
     OSC.send({ type: 'reopen', seat: hit ? OSC.labelOf(hit) : '' });
   }
 
-  async function cycle(st) {
+  /** until: 다음 바퀴를 시작할 때. 미뤄도 되는 조회는 그때가 늦어지지 않는 만큼만 보낸다(watch.js) */
+  async function cycle(st, until) {
     if (!(st.catalog && st.catalog.group)) { OSC.banner('대시보드에서 「강습 목록 불러오기」를 먼저 해 주세요.'); return; }
-    const did = await OSC.poll(st);
+    const did = await OSC.poll(st, until);
     const entering = OSC.entering();
     if (!entering) toldWhileHands.clear();
     const hit = OSC.nextWish(st);
@@ -64,7 +68,7 @@
   async function watch() {
     for (let backoff = 1; OSC.alive();) {
       const t0 = Date.now();
-      const st = await OSC.load();
+      let st = await OSC.load();
       if (!st.settings.monitoring) {
         if (!OSC.flow()) {   // 흐름 시험 중이면 그 글을 덮지 않는다
           if (OSC.hasBanner()) OSC.banner('감시 꺼짐');
@@ -81,18 +85,26 @@
         await nap(STANDBY_MS);
         continue;
       }
+      // 목록은 워커의 답을 받은 뒤에 다시 읽는다(워커는 그때까지 부탁받은 목록 고치기를 마치고 답한다). 「정원 초과」로 막히면 그 기록을 워커에
+      // 부탁하고 사이트는 곧바로 첫 화면으로 넘어가는데, 새 화면의 첫 바퀴가 그 저장보다 먼저 목록을 읽으면 쉬는 줄을 묻거나
+      // 막힌 줄에 신청 확인 없이 다시 들어가 본다
+      st = await OSC.load();
+      if (!st.settings.monitoring) continue;
+      // 시작에서 시작까지를 간격으로 잡는다(한 바퀴가 길어져도 같은 표를 보는 간격이 늘지 않게). 흔들림은 바퀴마다 한 번 정한다
+      const jitter = (Math.random() * 2 - 1) * 1000;
+      const gapOf = (times) => Math.max(MIN_GAP_MS, OS.numberOf(st.settings, 'intervalSec') * 1000 * times + jitter);
       let why = '';
       try {
-        await cycle(st);
+        // 미뤄도 되는 조회는 평소 간격 안에서만 보낸다. 하나도 받지 못해 간격을 늘린 뒤의 바퀴도 그렇다 — 그 바퀴가 받으면 다음 바퀴는 평소 간격으로
+        // 돌아가므로, 늘린 간격만큼 체크만 한 표를 몰아 보면 희망 강습의 표가 그만큼 늦어진다
+        await cycle(st, t0 + gapOf(1));
         backoff = 1;
       } catch (e) {
         backoff = Math.min(backoff * 2, BACKOFF_MAX);
         why = String(e.message || e);
         OSC.send({ type: 'pollError', error: why });
       }
-      // 시작에서 시작까지를 간격으로 잡는다(한 바퀴가 길어져도 같은 표를 보는 간격이 늘지 않게)
-      const gap = Math.max(MIN_GAP_MS, (Number(st.settings.intervalSec) || 5) * 1000 * backoff + (Math.random() * 2 - 1) * 1000);
-      const rest = Math.max(why ? MIN_GAP_MS : REST_MS, gap - (Date.now() - t0));
+      const rest = Math.max(why ? MIN_GAP_MS : REST_MS, gapOf(backoff) - (Date.now() - t0));
       if (why) OSC.routine(`오류: ${why} · ${Math.round(rest / 1000)}초 뒤 다시`);
       await sleep(rest);
     }

@@ -12,7 +12,10 @@
   let box = null;
   let handle = null;
   let bannerEl = null;
+  let bannerText = '';    // 안내 글에 지금 적힌 글
   let usedAt = 0;         // 서랍 안을 마지막으로 누르거나 입력한 때
+  let kept = '';          // 안내 글 아래에 계속 남기는 알림(이 화면이 새로 읽힐 때까지)
+  let storedRoutine = false;   // 저장소에 남아 있는 진행 글이 감시가 늘 쓰는 글인가(다른 탭이 남긴 것도 따라간다)
 
   OSC.runner = false;   // 이 탭이 감시를 맡았는가
 
@@ -27,10 +30,30 @@
       document.documentElement.appendChild(bannerEl);
       placeBanner();
     }
-    bannerEl.textContent = `[수강신청 도우미] ${text}`;
-    if (OSC.runner && OSC.alive()) chrome.storage.local.set({ [OSC.K('progress')]: { t: Date.now(), text } }).catch(() => {});
+    bannerEl.textContent = `[수강신청 도우미] ${text}${kept}`;
+    bannerText = text;
+    // 대시보드 「감시」 아래에는 신청 진행 · 알림 같은 일만 보인다. 감시가 늘 쓰는 글(표 확인 · 감시 중 …)은 앞의 글을 지울 때 한 번만 남기고,
+    // 그 뒤로는 바퀴마다 저장소에 쓰지 않는다(쓸 때마다 대시보드와 서비스 워커가 깨어난다)
+    const routine = OS.ROUTINE_RE.test(text);
+    if (!OSC.runner || !OSC.alive() || (routine && storedRoutine)) return;
+    storedRoutine = routine;
+    chrome.storage.local.set({ [OSC.K('progress')]: { t: Date.now(), text } }).catch(() => {});
+  };
+  if (OSC.site) {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      const p = area === 'local' && ch[OSC.K('progress')];
+      if (p) storedRoutine = OS.ROUTINE_RE.test((p.newValue || {}).text || '');
+    });
+  }
+  /** 안내 글 아래에 계속 남길 알림을 더한다(뒤에 오는 안내 글이 덮지 않게). 같은 알림은 한 번만 */
+  OSC.keepNote = (note) => {
+    if (kept.includes(note)) return;
+    kept += `\n※ ${note}`;
+    OSC.banner(bannerText);
   };
   OSC.hasBanner = () => !!bannerEl;
+  /** 지금 떠 있는 안내 글(없으면 빈 글) */
+  OSC.bannerText = () => bannerText;
 
   /** 우리가 얹은 화면(서랍 · 손잡이 · 안내 글)인가 */
   OSC.ours = (el) => [box, handle, bannerEl].some((x) => x && x.contains(el));

@@ -1,12 +1,20 @@
 /*
  * 대시보드가 함께 쓰는 것: 요소 찾기 · 글 다듬기 · 아이콘 · 접기, 보는 사이트(OSU.site), 저장된 값(state)과 그리기.
- * 대시보드의 파일은 common → catalog → wishes → seats → csv → telegram → dashboard 차례로 읽히고(dashboard.html), OSU 로 서로 이어진다.
+ * 대시보드의 파일은 common → catalog → wishes → seats → csv → telegram → relay → dashboard 차례로 읽히고(dashboard.html), OSU 로 서로 이어진다.
  * 모든 값은 이 컴퓨터의 chrome.storage.local에만 저장된다(성명 · 연락처 · 봇 토큰 포함). 고치는 것은 store.js(OSS)로 한다.
  * 한 번에 한 사이트를 본다: 서랍은 그 탭의 사이트(?site=)로 열리고, 새 탭은 마지막으로 고른 사이트(settings.site)로 열린다.
  * state 는 함께 쓰는 값(신청인 · 텔레그램 …)과 보는 사이트의 값(감시 켜기 · 강습 목록 · 수강신청 목록 · 상태 …)을 합친 것이다.
+ * 다른 페이지 안의 틀(iframe)로 열렸을 때는 예약 화면이 바로 품은 서랍일 때만 그린다(아래 「틀 안에 열렸을 때」).
  */
 var OSU = globalThis.OSU || (globalThis.OSU = {});
 (function (OSU) {
+  // ── 틀 안에 열렸을 때 ─────────────────────────────────────
+  // 이 화면은 예약 사이트와 같은 주소(origin)의 어느 페이지든 틀에 넣을 수 있다(manifest 의 web_accessible_resources 는 경로까지 좁힐 수 없다).
+  // 예약 화면이 아닌 그 사이트의 다른 페이지나 그 안의 다른 틀이 이 화면을 품어 놓고 누르게 꾸미지 못하게, 예약 화면이 바로 품은 서랍일 때만 그린다.
+  // 확인이 끝날 때까지는(OSU.start) 아무것도 보이지 않고 눌리지도 않는다
+  const framed = window.top !== window;
+  if (framed) document.documentElement.style.setProperty('display', 'none', 'important');
+
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pad = (n) => String(n).padStart(2, '0');
@@ -67,7 +75,7 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
     btn.querySelector('.fold-icon').innerHTML = icon(closed ? 'plus' : 'minus');
   }
   function fold(sec, closed) {
-    localStorage.setItem(FOLD_KEY, JSON.stringify({ ...readFolds(), [sec.dataset.fold]: closed }));
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify({ ...readFolds(), [sec.dataset.fold]: closed })); } catch { /* 기억하지 못해도 접고 펼치기는 된다 */ }
     applyFold(sec, closed);
     if (!closed) OSU.render();   // 접힌 동안 미뤄 둔 그림을 그린다
   }
@@ -111,7 +119,7 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
   // ── 보는 사이트 ───────────────────────────────────────────
   const params = new URLSearchParams(location.search);
   OSU.inDrawer = params.has('drawer');
-  OSU.site = OS.SITES[params.get('site')] ? params.get('site') : null;   // 서랍이면 그 탭의 사이트. 아니면 start 에서 정한다
+  OSU.site = OS.isSite(params.get('site')) ? params.get('site') : null;   // 서랍이면 그 탭의 사이트. 아니면 start 에서 정한다
   OSU.siteChanged = [];   // 보는 사이트를 바꾸면 부를 함수들(사이트마다 쌓아 둔 것을 비운다)
   /** 보는 사이트의 정보(sites.js) */
   OSU.siteInfo = () => OS.SITES[OSU.site];
@@ -154,7 +162,7 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
 
   /** 보는 사이트를 바꾼다. remember: 다음에 새 탭으로 열 때도 이 사이트로(서랍은 그 탭의 사이트로 열리므로 적지 않는다) */
   OSU.setSite = function (site, remember) {
-    if (!OS.SITES[site] || site === OSU.site) return;
+    if (!OS.isSite(site) || site === OSU.site) return;
     OSU.site = site;
     OS.useSite(site);
     document.body.dataset.site = site;
@@ -164,15 +172,32 @@ var OSU = globalThis.OSU || (globalThis.OSU = {});
     if (remember) OSS.settings({ site }).catch(() => {});
   };
 
+  /** 틀 안에 열렸을 때: 이 틀을 품은 것이 보는 사이트의 예약 화면(그 탭의 맨 위 페이지)인가 */
+  async function inOwnDrawer() {
+    if (window.parent !== window.top || !OSU.site) return false;   // 틀 안의 틀이거나, 어느 사이트의 서랍인지 모름
+    const tab = await chrome.tabs.getCurrent().catch(() => null);   // 이 틀이 들어 있는 탭
+    return !!tab && OS.siteOfUrl(tab.url) === OSU.site;
+  }
+
   let soon = null;
   OSU.start = async () => {
+    if (framed) {
+      const ok = await inOwnDrawer();
+      if (!ok) {   // 그리지도 듣지도 않는다. 단추가 사라지므로 눌릴 것도 없다
+        OSU.views.length = 0;
+        document.body.className = 'framed-out';
+        document.body.textContent = '이 화면은 예약 사이트 탭의 서랍에서만 열립니다.';
+      }
+      document.documentElement.style.removeProperty('display');
+      if (!ok) return;
+    }
     chrome.storage.onChanged.addListener((ch, area) => {
       if (!Object.keys(ch).some((k) => (area === 'local' ? KEYS : area === 'session' ? SESSION : []).includes(k))) return;
       take(Object.fromEntries(Object.entries(ch).map(([k, v]) => [k, v.newValue])));
       if (!soon) soon = setTimeout(() => { soon = null; OSU.render(); }, 30);   // 잇따른 저장은 한 번에
     });
     const got = { ...await chrome.storage.local.get(KEYS), ...await chrome.storage.session.get(SESSION).catch(() => ({})) };
-    const first = OSU.site || ((got.settings || {}).site in OS.SITES ? got.settings.site : OS.DEFAULT_SITE);
+    const first = OSU.site || (OS.isSite((got.settings || {}).site) ? got.settings.site : OS.DEFAULT_SITE);
     OSU.site = null;
     take(got);
     OSU.setSite(first);

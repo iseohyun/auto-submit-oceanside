@@ -25,7 +25,9 @@
     e.preventDefault();
     const phone = $('newPhone').value.replace(/\D/g, '');
     if (!/^01\d{8,9}$/.test(phone)) { alert('휴대폰 번호를 숫자로 확인해 주세요.'); return; }
-    const a = { id: OS.uid(), name: $('newName').value.replace(/\s/g, ''), phone, kakao: kakaoOf($('newKakao').value) };
+    const name = $('newName').value.replace(/\s/g, '');
+    if (!name) { alert('성명을 넣어 주세요.'); return; }   // 공백만 넣으면 빈 이름으로 저장된다
+    const a = { id: OS.uid(), name, phone, kakao: kakaoOf($('newKakao').value) };
     $('newName').value = '';
     $('newPhone').value = '';
     $('newKakao').value = '';
@@ -159,6 +161,9 @@
       patch(id, { enabled: t.checked });
     } else if (t.dataset.act === 'who') {
       const w = state.wishes.find((x) => x.id === id);
+      // 강습 추가 때와 같이, 같은 신청인 + 같은 강습인 줄이 둘이 되지 않게 한다
+      const twice = w && state.wishes.some((x) => x.id !== id && x.applicantId === t.value && x.groupCode === w.groupCode && x.productCode === w.productCode && x.className === w.className);
+      if (twice) { alert('그 신청인은 같은 강습이 이미 목록에 있습니다.'); t.value = w.applicantId; return; }
       if (w && !(await OSU.mayStop([id], '신청인을 바꾸면'))) { t.value = w.applicantId; return; }
       patch(id, { applicantId: t.value });
     }

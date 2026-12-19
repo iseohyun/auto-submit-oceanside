@@ -32,12 +32,12 @@
   "content_scripts": [
     {
       "matches": [
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE*",
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI*"
-      ],
-      "exclude_matches": [
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI2*",
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI3*"
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE?*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE/*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI?*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI/*"
       ],
       "js": [
         "src/content/page-bridge.js"
@@ -47,12 +47,12 @@
     },
     {
       "matches": [
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE*",
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI*"
-      ],
-      "exclude_matches": [
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI2*",
-        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI3*"
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE?*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/OCEANSIDE/*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI?*",
+        "https://reserv.tfunkorea.co.kr/sale/siteDetail/BANDABI/*"
       ],
       "js": [
         "src/shared/sites.js",

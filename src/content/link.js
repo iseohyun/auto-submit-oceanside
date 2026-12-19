@@ -24,13 +24,25 @@ var OSC = globalThis.OSC || (globalThis.OSC = {});
    *  신청 중이면 그 신청(줄 id)도 알려 준다 — 그 메시지에 단 답장을 이 신청에 주게 */
   OSC.tell = (text, told) => OSC.send({ type: 'notify', text, told, job: OSC.job && OSC.job() ? OSC.job().id : null });
 
-  /** 수강신청 목록의 한 줄을 고친다. others 가 있으면 같은 신청인의 기다리는 다른 줄(이 사이트 것만)에도 적용. 답이 없으면 두 번 더 부탁한다 */
+  let toldUnsaved = false;
+  /** 수강신청 목록의 한 줄을 고친다. others 가 있으면 같은 신청인의 기다리는 다른 줄(이 사이트 것만)에도 적용. 답이 없으면 두 번 더 부탁한다.
+   *  고쳤으면 true. 세 번 다 안 되면 그대로 넘어가지 않고 알린다(결과가 목록에 남지 않으면 같은 줄을 다시 신청할 수 있다).
+   *  확장을 새로 읽어 끊긴 탭이 적지 못한 것은 booking.js 가 화면에 따로 알린다 */
   OSC.patchWish = async (id, patch, others) => {
     for (let k = 0; k < 3 && OSC.alive(); k++) {
       const r = await OSC.send({ type: 'patchWish', id, patch, others });
-      if (r && r.ok) return;
+      if (r && r.ok) return true;
       await OSC.sleep(1000);
     }
+    if (OSC.alive()) {
+      console.warn('[수강신청 도우미] 수강신청 목록을 고치지 못했습니다(확장이 답하지 않거나 저장하지 못함)', id, Object.keys(patch || {}));
+      OSC.keepNote('수강신청 목록을 고치지 못했습니다. 방금 결과가 목록에 남지 않았을 수 있습니다. 대시보드에서 그 줄을 확인해 주세요.');
+      if (!toldUnsaved) {   // 텔레그램은 이 화면에서 한 번만
+        toldUnsaved = true;
+        OSC.tell('⚠️ 수강신청 목록을 고치지 못했습니다(확장이 답하지 않거나 저장하지 못함).\n방금 결과가 목록에 남지 않아 같은 줄을 다시 신청할 수 있습니다. 대시보드에서 그 줄을 확인해 주세요.');
+      }
+    }
+    return false;
   };
 
   /** 이 사이트의 저장된 값 { settings(함께 쓰는 것 + 이 사이트 것), applicants, wishes, catalog }.

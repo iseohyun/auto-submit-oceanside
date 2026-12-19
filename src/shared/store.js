@@ -2,13 +2,15 @@
  * 저장 값(chrome.storage.local)을 고치는 곳. 확장 쪽(서비스 워커 · 대시보드)만 쓴다.
  * 늘 지금 저장된 값을 읽어 고쳐 쓰고 한 번에 하나씩 한다. 자물쇠(Web Locks)는 확장의 모든 화면과 워커가 같은 것을 본다.
  * 사이트 탭의 스크립트는 사이트 쪽 자물쇠를 보므로 직접 고치지 않고 서비스 워커에 부탁한다(patchWish · drawer 메시지).
- * 자리: 함께 쓰는 것(settings · drawer · applicants · tgError)과 사이트마다의 것(OS.k(사이트, 이름): settings · catalog · wishes · status …).
+ * 자리: 함께 쓰는 것(settings · drawer · applicants · tgError · relayError · bookings)과 사이트마다의 것(OS.k(사이트, 이름): settings · catalog · wishes · status …).
+ * 모든 이름과 뜻은 background.js 머리말에 있다.
  */
 var OSS = globalThis.OSS || (globalThis.OSS = {});
 (function (OSS) {
   const local = chrome.storage.local;
   const K = OS.k;
   const LOCK = 'os-store';
+  const SETTLE_MS = 1000;   // 부탁받은 고치기가 끝나기를 기다리는 가장 긴 시간(settled)
 
   /** keys 를 읽어 fn 에 넘기고, 돌려준 것({ 열쇠: 새 값 })을 저장한다. 돌려준 것이 없으면 저장하지 않는다 */
   OSS.update = (keys, fn) => navigator.locks.request(LOCK, async () => {
@@ -16,6 +18,9 @@ var OSS = globalThis.OSS || (globalThis.OSS = {});
     if (patch && Object.keys(patch).length) await local.set(patch);
     return patch || null;
   });
+
+  /** 지금까지 부탁받은 고치기가 모두 끝나면 풀린다(자물쇠 줄의 맨 뒤에 섰다가 받자마자 놓는다). SETTLE_MS 넘게 걸리면 더 기다리지 않는다 */
+  OSS.settled = () => Promise.race([navigator.locks.request(LOCK, () => {}).catch(() => {}), new Promise((ok) => setTimeout(ok, SETTLE_MS))]);
 
   /** 그 사이트의 값 names 를 { 이름: 값 } 으로 fn 에 넘기고, 돌려준 { 이름: 새 값 } 을 그 사이트 자리에 저장한다 */
   OSS.site = (site, names, fn) => OSS.update(names.map((n) => K(site, n)), (got) => {

@@ -12,6 +12,8 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, "Malgun Gothic", sans-serif; }
+/* 예약 화면의 서랍이 아닌 다른 틀 안에 열렸을 때: 안내 글만 */
+body.framed-out { padding: 16px; color: var(--muted); }
 .top { display: flex; align-items: baseline; gap: 12px; padding: 16px 24px; background: var(--primary); color: #fff; }
 .top h1 { margin: 0; font-size: 20px; }
 .top .muted { color: #c9d4e6; }

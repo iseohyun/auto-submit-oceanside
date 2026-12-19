@@ -7,7 +7,7 @@
 (function (OSC) {
   // 기다리는 것은 서버 부담이 없으므로 넉넉히 기다린다(몰리는 날 응답이 늦어도 먼저 포기하지 않게)
   const WAIT_MS = 60 * 1000;
-  const STEP_TRIES = 3;          // 사이트 요청이 오류로 끝났을 때만 그 단계를 다시 누른다(최대 3번)
+  const STEP_TRIES = 3;          // 그 단계에서 보낸 사이트 요청이 오류로 끝났을 때만 그 단계를 다시 누른다(최대 3번)
   const CLICK_LOCK_MS = 5000;    // 모집 분류 카드는 한 번 누르면 5초 동안 다시 눌러도 반응하지 않는다(사이트의 클릭 잠금)
   const HANDS_MS = 3 * 60 * 1000;
   const ENTERING_MS = 10 * 60 * 1000;
@@ -55,17 +55,22 @@
   const alertMark = () => alerts.length;
   /** mark 뒤에 온(없으면 이번 일을 시작한 뒤의) 알림 중 re 에 맞는 것 */
   const alerted = (re, mark = 0) => alerts.slice(mark).find((a) => re.test(a));
-  const lastAlert = () => alerts[alerts.length - 1] || '';
+  /** 마지막 알림. mark 를 주면 그 뒤에 온 것 가운데서 */
+  const lastAlert = (mark = 0) => alerts.slice(mark).pop() || '';
 
   // ── 사이트가 스스로 보내는 요청의 끝. 오류로 끝난 요청만 「다시 누를」 근거로 쓴다 ──
-  const xhrEnds = [];
-  let xhrNo = 0;
+  const xhrEnds = [];   // { path, sent: 보낸 때, ok, status }
   document.addEventListener('os-xhr-end', (e) => {
-    try { xhrEnds.push({ no: ++xhrNo, ...JSON.parse(e.detail) }); } catch { /* 무시 */ }
+    try { xhrEnds.push(JSON.parse(e.detail)); } catch { /* 무시 */ }
     if (xhrEnds.length > 200) xhrEnds.splice(0, 100);
   });
-  const xhrMark = () => xhrNo;
-  const xhrFailed = (mark = 0, path = '') => xhrEnds.find((x) => x.no > mark && !x.ok && x.path.includes(path));
+  /** 지금. 누르기 바로 전에 적어 두고, 그 뒤에 보낸 요청만 본다 */
+  const xhrMark = () => Date.now();
+  /** mark 뒤에 보낸 요청 가운데 끝난 것(path 를 주면 그 주소의 것만). 그 전에 보낸 요청이 늦게 끝난 것은 치지 않는다 —
+   *  사이트는 화면을 읽을 때 공지 팝업 같은 것을 따로 묻는데, 그것이 늦게 오류로 끝났다고 지금 누른 단계를 다시 누르면 요청만 한 번 더 보낸다 */
+  const xhrEnded = (mark = 0, path = '') => xhrEnds.find((x) => x.sent >= mark && x.path.includes(path));
+  /** 그 가운데 오류로 끝난 것 */
+  const xhrFailed = (mark = 0, path = '') => xhrEnds.find((x) => x.sent >= mark && !x.ok && x.path.includes(path));
 
   // ── 기다리기 ──────────────────────────────────────────────
   const WAKE_EVENTS = ['os-alert', 'os-xhr-end', 'os-otp', 'os-stop'];   // 바로 깨우는 것: 사이트 알림 · 사이트 요청 끝 · 텔레그램 답장 · 그만두기
@@ -122,12 +127,12 @@
   }
 
   /** target() 을 눌러 next() 가 나타나기를 기다린다. 나오면 바로 돌아간다.
-   *  사이트 요청이 오류로 끝났을 때만 그 단계만 다시 누른다(처음부터 다시 하지 않음). lock: 다시 누르기까지 둘 시간, press: 누르는 방법 */
+   *  누른 뒤에 보낸 사이트 요청이 오류로 끝났을 때만 그 단계만 다시 누른다(처음부터 다시 하지 않음). lock: 다시 누르기까지 둘 시간, press: 누르는 방법 */
   async function advance(n, what, target, next, { lock = 0, press = (el) => el.click() } = {}) {
     for (let k = 1; ; k++) {
-      const el = must(await waitFor(target), what);
-      const mark = xhrMark();
-      press(await step(n, k > 1 ? `${what} (다시 누름 ${k}번째)` : what, el));
+      const el = await step(n, k > 1 ? `${what} (다시 누름 ${k}번째)` : what, must(await waitFor(target), what));
+      const mark = xhrMark();   // 누르기 바로 전: 이 뒤에 보낸 요청만 이 단계의 것으로 본다
+      press(el);
       const pressedAt = Date.now();
       const r = await waitFor(() => next() || (xhrFailed(mark) ? 'FAILED' : null));
       if (r && r !== 'FAILED') return r;
@@ -139,8 +144,9 @@
     }
   }
 
-  function setValue(sel, value) {
-    const el = $(sel);
+  /** 칸에 값을 넣는다. what: 그 칸의 이름(없을 때 알릴 글) */
+  function setValue(sel, value, what) {
+    const el = must($(sel), what);
     el.value = value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -164,6 +170,7 @@
   async function refill(n, group, productCode) {
     await step(n, '강습 표 새로 받기');
     const stopped = waitFor(() => false, 2 * WAIT_MS);   // 요청의 시간 제한(WAIT_MS)이 먼저 온다
+    stopped.catch(() => {});   // 표를 먼저 받은 뒤에 그만두게 되면 이 기다림만 거절로 끝난다(받는 곳이 없는 거절로 남지 않게)
     fillTable(await Promise.race([OS.classesHtml(group, productCode, WAIT_MS), stopped]));
   }
   /** 지금 화면에서 고른 것이 그 모집 · 상품분류인가 */
@@ -194,14 +201,15 @@
     document.querySelectorAll('#productGroupCardListArea, #productCardListArea').forEach((el) => { el.textContent = ''; });
     closePopups();
     window.scrollTo(0, 0);
-    const groupCard = () => $(`[onclick*="productGroupCard"][onclick*="'${group.code}'"]`);
-    const productCard = () => $(`[onclick*="productCard"][onclick*="'${productCode}'"]`);
+    // 코드는 사이트에서 받아 저장해 둔 값이다. 따옴표 같은 글자가 섞여도 고르는 식이 깨지지 않게 한다
+    const groupCard = () => $(`[onclick*="productGroupCard"][onclick*="'${CSS.escape(group.code)}'"]`);
+    const productCard = () => $(`[onclick*="productCard"][onclick*="'${CSS.escape(productCode)}'"]`);
     const agreeBox = () => { const c = $('#agreeCheckBox2'); return shown(c) && c; };
     await advance(1, '예약하기', startBtn, groupCard);
     await advance(2, '모집 분류', groupCard, productCard, { lock: CLICK_LOCK_MS });
     const agree = await advance(3, '상품분류', productCard, agreeBox);
-    const mark = xhrMark();
     await step(4, '개인정보 동의', agree);
+    const mark = xhrMark();
     if (!agree.checked) agree.click();
     await waitFor(() => tableRows().length || xhrFailed(mark));
     if (!tableRows().length && xhrFailed(mark)) await refill(4, group, productCode);   // 표 요청만 오류로 끝났으면 표만 다시 받는다
@@ -241,7 +249,7 @@
   Object.assign(OSC, {
     $, shown, must, setValue, waitFor, step, advance, timing, Stopped,
     flow: () => flow, startFlow, endFlow, stopFlow, routine,
-    alerts, alertMark, alerted, lastAlert, xhrMark, xhrFailed,
+    alerts, alertMark, alerted, lastAlert, xhrMark, xhrEnded, xhrFailed,
     onSite, isOn, openTable, tableOpen, tableRows, fillTable, refill,
     handsOn, entering, reload, leaving, reloading, keepPage,
   });

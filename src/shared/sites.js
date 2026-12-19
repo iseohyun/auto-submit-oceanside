@@ -5,12 +5,13 @@
  */
 var OS = globalThis.OS || (globalThis.OS = {});
 (function (OS) {
-  const TFUN = 'https://reserv.tfunkorea.co.kr';
+  const TFUN = 'https://reserv.tfunkorea.co.kr';   // manifest.json 의 주소(host_permissions · content_scripts)도 이 사이트다
+  // 예약 화면의 주소: …/sale/siteDetail/회사코드 뒤에 ? # / 가 오거나 거기서 끝난다(BANDABI 와 BANDABI2 를 가른다)
+  const SITE_RE = new RegExp(`^${TFUN.replace(/\./g, '\\.')}/sale/siteDetail/([A-Za-z0-9_]+)(?:[?#/]|$)`);
 
   /** 티펀코리아 사이트 하나 */
   const tfun = (key, o) => ({
     key,
-    platform: 'tfun',
     origin: TFUN,
     base: `${TFUN}/sale/siteDetail/${o.company}`,
     url: `${TFUN}/sale/siteDetail/${o.company}?indivimall=${o.path}`,
@@ -42,6 +43,8 @@ var OS = globalThis.OS || (globalThis.OS = {});
   };
   OS.SITE_KEYS = Object.keys(OS.SITES);
   OS.DEFAULT_SITE = 'oceanside';
+  /** 우리 사이트의 열쇠인가. OS.SITES[key] 로 보면 'constructor' 같은 말도 있는 것으로 읽힌다 */
+  OS.isSite = (key) => OS.SITE_KEYS.includes(key);
 
   /** 사이트마다 따로 두는 설정(나머지 설정은 모든 사이트가 함께 쓴다) */
   OS.SITE_FIELDS = ['monitoring', 'watch'];
@@ -53,10 +56,10 @@ var OS = globalThis.OS || (globalThis.OS = {});
 
   /** 주소 → 사이트 열쇠. 우리 사이트가 아니면(BANDABI2 등) null */
   OS.siteOfUrl = function (url) {
-    const m = String(url || '').match(/^https:\/\/reserv\.tfunkorea\.co\.kr\/sale\/siteDetail\/([A-Za-z0-9_]+)(?:[?#/]|$)/);
+    const m = String(url || '').match(SITE_RE);
     return (m && OS.SITE_KEYS.find((k) => OS.SITES[k].company === m[1])) || null;
   };
 
   /** 알림 앞에 붙이는 사이트 이름: 「[반다비] 」 */
-  OS.tagOf = (site) => (OS.SITES[site] ? `[${OS.SITES[site].tag}] ` : '');
+  OS.tagOf = (site) => (OS.isSite(site) ? `[${OS.SITES[site].tag}] ` : '');
 })(OS);

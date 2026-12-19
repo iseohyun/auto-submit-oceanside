@@ -4,12 +4,14 @@
  * 사이트가 화면을 그릴 때 부르는 요청을 그대로 쓴다: 모집 분류 → 상품분류 → 강습 표.
  * 요청과 이름 줄이기는 OS.useSite 로 정한 사이트(sites.js)를 따른다. 사이트 탭은 제 사이트로, 대시보드는 고른 사이트로 정한다.
  * 보는 사이트를 바꿀 수 있는 대시보드는 요청을 시작할 때 OS.api(사이트) 로 사이트를 정해 둔다(도중에 바꿔도 다른 사이트로 묻지 않게).
+ * 끝에는 여러 곳이 함께 쓰는 값도 둔다: 설정 숫자의 기본값 · 범위(OS.NUMBERS), 조회 사이 간격(OS.ASK_GAP_MS), 시간을 글로(OS.span),
+ * 감시가 늘 쓰는 진행 글(OS.ROUTINE_RE).
  */
 var OS = globalThis.OS || (globalThis.OS = {});
 (function (OS) {
   let cur = null;   // 지금 사이트(sites.js 의 OS.SITES 하나)
   /** 요청 · 이름 줄이기에 쓸 사이트를 정한다 */
-  OS.useSite = (key) => { cur = OS.SITES[key] || null; OS.cur = cur; return cur; };
+  OS.useSite = (key) => { cur = OS.isSite(key) ? OS.SITES[key] : null; OS.cur = cur; return cur; };
   const site = () => { if (!cur) throw new Error('어느 사이트인지 정하지 않았습니다'); return cur; };
 
   // ── 요청 ──────────────────────────────────────────────────
@@ -64,8 +66,8 @@ var OS = globalThis.OS || (globalThis.OS = {});
 
   /** 그 사이트에 묻는 요청들 { listGroups, listProducts, classesHtml, liveAvailable } */
   OS.api = function (key) {
+    if (!OS.isSite(key)) throw new Error(`모르는 사이트: ${key}`);
     const s = OS.SITES[key];
-    if (!s) throw new Error(`모르는 사이트: ${key}`);
     const jsp = (name) => `t-fun/sale/indivimall/${s.path}/ajax/${name}`;
     const call = (path, data, wait) => post(s.origin + path, data, wait);
     return {
@@ -131,8 +133,8 @@ var OS = globalThis.OS || (globalThis.OS = {});
       },
     };
   };
-  // 사이트 탭은 제 사이트(OS.useSite)로 묻는다: OS.listGroups() …
-  ['listGroups', 'listProducts', 'classesHtml', 'liveAvailable'].forEach((name) => {
+  // 사이트 탭은 제 사이트(OS.useSite)로 묻는다: OS.classesHtml(…) · OS.liveAvailable(…). 모집 · 상품분류 목록은 대시보드만 묻는다(OS.api)
+  ['classesHtml', 'liveAvailable'].forEach((name) => {
     OS[name] = (...a) => OS.api(site().key)[name](...a);
   });
   /** 신청 확인 응답 글 → 'Y' · 'N' · null(읽을 수 없음) */
@@ -180,6 +182,8 @@ var OS = globalThis.OS || (globalThis.OS = {});
 
   /** 줄 하나를 가리키는 열쇠: 모집|상품분류|강습명 */
   OS.rowKey = (groupCode, productCode, name) => `${groupCode}|${productCode}|${name}`;
+  /** 받은 줄(r)의 열쇠. 한 상품분류 안에 같은 이름의 강습이 둘이면 가르지 못한다(지금 두 사이트에는 없다) */
+  OS.keyOfRow = (r) => OS.rowKey(r.groupCode, r.productCode, r.name);
 
   // ── 이름 줄이기 ───────────────────────────────────────────
   /** 「2027년 1분기(1~3월) 어린이 회원모집」 → 「1분기(1~3월) 어린이」, 「수영강습(2027년 1분기)」 → 「수영강습(1분기)」 */
@@ -275,4 +279,27 @@ var OS = globalThis.OS || (globalThis.OS = {});
   OS.kakaoNames = (a) => (a ? String(a.kakao || a.name || '').split(',').map((n) => n.trim()).filter(Boolean) : []);
 
   OS.uid = () => Math.random().toString(36).slice(2, 10);
+
+  // ── 여러 곳이 함께 쓰는 값 ────────────────────────────────
+  /** 설정의 숫자: 기본값 · 가장 작은 값 · 가장 큰 값. 대시보드의 입력 칸 · 사이트 탭 · 서비스 워커가 같은 값을 쓴다 */
+  OS.NUMBERS = {
+    intervalSec: { base: 5, min: 3, max: 60 },   // 감시 간격(초)
+    holdMin: { base: 30, min: 5, max: 180 },     // 답장 대기(분): 입장한 뒤 자리를 붙잡고 인증번호를 기다리는 시간
+  };
+  /** 설정에서 그 숫자를 읽는다. 비었거나 숫자가 아니면 기본값 */
+  OS.numberOf = (settings, name) => Number((settings || {})[name]) || OS.NUMBERS[name].base;
+  /** 감시가 보내는 조회(강습 표 · 신청 확인)와 조회 사이의 최소 간격(ms) — 1분 60회 이하. 탭이나 사이트가 여럿이어도 서비스 워커가
+   *  한 줄로 세워 지킨다(tabs.js 의 turnToAsk). 줄이지 않는다 */
+  OS.ASK_GAP_MS = 1000;
+
+  /** 시간(ms)을 글로: 15000 → 「15초」, 90000 → 「1분 30초」, 600000 → 「10분」 */
+  OS.span = function (ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const m = Math.floor(s / 60);
+    return [m ? `${m}분` : '', s % 60 || !m ? `${s % 60}초` : ''].filter(Boolean).join(' ');
+  };
+
+  /** 감시가 늘 쓰는 진행 글(감시 중 · 표 확인 · 신청 확인 · 미리 열어 두기 …). 대시보드는 이런 글을 상태 한 줄로 대신하고(오류는 lastError 줄로 한 번만),
+   *  사이트 탭은 바퀴마다 저장소에 남기지 않는다(drawer.js) */
+  OS.ROUTINE_RE = /^(감시 중|감시 꺼짐|강습 표 확인|신청 확인 \d|다른 탭에서 감시|미리 열어 두기 \d|오류: )/;
 })(OS);

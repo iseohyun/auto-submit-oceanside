@@ -29,7 +29,7 @@
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }
 
-  $('exportCsv').onclick = async () => {
+  async function exportCsv() {
     const site = OSU.site;
     const rows = await OSDB.all(site);
     if (!rows.length) { alert('아직 기록이 없습니다.'); return; }
@@ -40,7 +40,9 @@
     a.download = `${OS.SITES[site].name}_잔여석_${new Date().toLocaleString('sv-SE').replace(/[-: ]/g, '').slice(0, 12)}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  };
+  }
+  // 기록을 읽지 못하거나 파일을 만들지 못하면 아무 일도 없이 끝나지 않게 알린다
+  $('exportCsv').onclick = () => exportCsv().catch((err) => alert(`내보내지 못했습니다: ${err.message || err}`));
 
   // ── 불러오기: 지금 기록에 더한다(지우지 않음, 같은 줄은 건너뜀) ──
   /** 파일의 글. UTF-8 이 아니면 엑셀의 「CSV(쉼표로 분리)」가 쓰는 EUC-KR 로 읽는다 */
